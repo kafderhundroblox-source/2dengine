@@ -52,6 +52,11 @@ public class Inst {
   [Browsable(false)] public float[] Pad { get; set; } = { 0, 5, 0, 5 };
   [Browsable(false)] public int FillDirectionMaxCells { get; set; }
   [Browsable(false)] public int StartCorner { get; set; }
+    [Browsable(false)] public float Alpha { get; set; } = 1;
+  [JsonIgnore] public string Opacity {
+    get => Alpha.ToString(CultureInfo.InvariantCulture);
+    set => Alpha = Math.Clamp(float.Parse(value.Replace(',', '.'), CultureInfo.InvariantCulture), 0, 1);
+  }
   public bool Visible { get; set; } = true;
   [Browsable(false)] public List<Inst> Children { get; set; } = new();
 }
