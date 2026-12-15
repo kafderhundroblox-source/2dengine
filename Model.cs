@@ -1,18 +1,62 @@
+using System.Drawing.Design;
+using System.Globalization;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.ComponentModel;
 using System.Text.Json;
 
 public class Inst {
   [ReadOnly(true)] public string Class { get; set; } = "Frame";
   public string Name { get; set; } = "Frame";
-  public int X { get; set; } public int Y { get; set; }
-  public int W { get; set; } = 120; public int H { get; set; } = 60;
+  [Browsable(false)] public int X { get; set; }
+  [Browsable(false)] public int Y { get; set; }
+  [Browsable(false)] public int W { get; set; } = 120;
+  [Browsable(false)] public int H { get; set; } = 60;
+  [Browsable(false)] public float ScaleX { get; set; }
+  [Browsable(false)] public float ScaleY { get; set; }
+  [Browsable(false)] public float ScaleW { get; set; }
+  [Browsable(false)] public float ScaleH { get; set; }
+
+  // Roblox format: {scaleX, offsetX}, {scaleY, offsetY}
+  [JsonIgnore] public string Position {
+    get => Format(ScaleX, X, ScaleY, Y);
+    set { var n = Parse(value); ScaleX = n[0]; X = (int)n[1]; ScaleY = n[2]; Y = (int)n[3]; }
+  }
+  [JsonIgnore] public string Size {
+    get => Format(ScaleW, W, ScaleH, H);
+    set { var n = Parse(value); ScaleW = n[0]; W = (int)n[1]; ScaleH = n[2]; H = (int)n[3]; }
+  }
+  static string Format(float a, int b, float c, int d) => FormattableString.Invariant($"{{{a}, {b}}}, {{{c}, {d}}}");
+  static float[] Parse(string s) {
+    var n = Regex.Matches(s, @"-?\d*\.?\d+").Select(m => float.Parse(m.Value, CultureInfo.InvariantCulture)).ToArray();
+    if (n.Length != 4) throw new FormatException("Use {scale, offset}, {scale, offset}");
+    return n;
+  }
+
   public string Color { get; set; } = "#ffffff";
   public string TextColor { get; set; } = "#000000";
   public string Text { get; set; } = "";
   public int TextSize { get; set; } = 24;
-  public string Image { get; set; } = "";   // path relative to project, e.g. assets/hero.png
+  [Editor(typeof(ImagePicker), typeof(UITypeEditor))] public string Image { get; set; } = "";
   public bool Visible { get; set; } = true;
   [Browsable(false)] public List<Inst> Children { get; set; } = new();
+}
+
+public class ImagePicker : UITypeEditor {
+  public static string ProjectDir;
+  public override UITypeEditorEditStyle GetEditStyle(ITypeDescriptorContext c) => UITypeEditorEditStyle.Modal;
+  public override object EditValue(ITypeDescriptorContext c, IServiceProvider p, object value) {
+    using var d = new OpenFileDialog { Filter = "Images|*.png;*.jpg;*.jpeg;*.bmp" };
+    if (d.ShowDialog() != DialogResult.OK) return value;
+    var assets = Path.Combine(ProjectDir, "assets"); Directory.CreateDirectory(assets);
+    var name = Path.GetFileName(d.FileName);
+    var bytes = File.ReadAllBytes(d.FileName);
+    for (int i = 2; File.Exists(Path.Combine(assets, name)) && !File.ReadAllBytes(Path.Combine(assets, name)).SequenceEqual(bytes); i++)
+      name = $"{Path.GetFileNameWithoutExtension(d.FileName)}_{i}{Path.GetExtension(d.FileName)}";
+    var target = Path.Combine(assets, name);
+    if (!File.Exists(target)) File.WriteAllBytes(target, bytes);
+    return "assets/" + name;
+  }
 }
 public class Scene {
   public string Name { get; set; } = "Scene";
