@@ -28,7 +28,7 @@ public class Inst {
   }
   public static string Format(float a, float b, float c, float d) => FormattableString.Invariant($"{{{a}, {b}}}, {{{c}, {d}}}");
   public static float[] Parse(string s) {
-    var n = Regex.Matches(s, @"-?\d*\.?\d+").Select(m => float.Parse(m.Value, CultureInfo.InvariantCulture)).ToArray();
+    var n = Regex.Matches(s, @"-?\d*\.?\d+").Select(m => float.Parse(m.Value, CultureInfo.InvariantCulture)).ToArray();     if (n.Length == 1) return new[] { n[0], 0, n[0], 0 };   // "1" means {1,0},{1,0}
     if (n.Length == 2) return new[] { n[0], 0, n[1], 0 };   // "1, 1" means scale only
     if (n.Length != 4) throw new FormatException("Use x, y or {scale, offset}, {scale, offset}");
     return n;
@@ -39,6 +39,13 @@ public class Inst {
   public string Text { get; set; } = "";
   public int TextSize { get; set; } = 24;
   [Editor(typeof(ImagePicker), typeof(UITypeEditor))] public string Image { get; set; } = "";
+    [Browsable(false)] public float AnchorX { get; set; }
+  [Browsable(false)] public float AnchorY { get; set; }
+  [JsonIgnore] public string AnchorPoint {
+    get => FormattableString.Invariant($"{AnchorX}, {AnchorY}");
+    set { var n = Parse(value); AnchorX = n[0]; AnchorY = n[2]; }
+  }
+  [Browsable(false)] public float[] Radii { get; set; } = { 0, 8, 0, 8, 0, 8, 0, 8 };
     public int Layer { get; set; } = 1;        // lower = further back
   public int LayoutOrder { get; set; }       // order inside a UIGridLayout
   [Browsable(false)] public float[] Cell { get; set; } = { 0, 100, 0, 100 };
@@ -58,6 +65,22 @@ public class GridView {
   public string CellPadding { get => F(i.Pad); set => i.Pad = Inst.Parse(value); }
   public int FillDirectionMaxCells { get => i.FillDirectionMaxCells; set => i.FillDirectionMaxCells = value; }
   public Corner StartCorner { get => (Corner)i.StartCorner; set => i.StartCorner = (int)value; }
+}
+
+public class CornerView {
+  readonly Inst i; public CornerView(Inst inst) => i = inst;
+  string Get(int c) => FormattableString.Invariant($"{i.Radii[c * 2]}, {i.Radii[c * 2 + 1]}");
+  void Set(int c, string v) {
+    var n = Regex.Matches(v, @"-?\d*\.?\d+").Select(m => float.Parse(m.Value, CultureInfo.InvariantCulture)).ToArray();
+    if (n.Length < 1 || n.Length > 2) throw new FormatException("Use scale or scale, offset");
+    i.Radii[c * 2] = n[0]; i.Radii[c * 2 + 1] = n.Length == 2 ? n[1] : 0;
+  }
+  public string Name { get => i.Name; set => i.Name = value; }
+  public string CornerRadius { get => Get(0); set { for (int c = 0; c < 4; c++) Set(c, value); } }
+  public string TopLeftRadius { get => Get(0); set => Set(0, value); }
+  public string TopRightRadius { get => Get(1); set => Set(1, value); }
+  public string BottomRightRadius { get => Get(2); set => Set(2, value); }
+  public string BottomLeftRadius { get => Get(3); set => Set(3, value); }
 }
 
 public class ImagePicker : UITypeEditor {
