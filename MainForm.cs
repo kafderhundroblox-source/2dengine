@@ -64,7 +64,7 @@ public class MainForm : Form {
   }
   void Add(TreeNode p, List<Inst> l) { foreach (var i in l) { var n = p.Nodes.Add($"{i.Name}  [{i.Class}]"); n.Tag = i; Add(n, i.Children); } }
   void Select(object o) {
-    grid.SelectedObject = o; sel = o as Inst;
+        grid.SelectedObject = o is Inst { Class: "UIGridLayout" } gl ? new GridView(gl) : o; sel = o as Inst;
     for (var n = tree.SelectedNode; n != null; n = n.Parent) if (n.Tag is Scene s) { cur = s; break; }
     canvas.Invalidate();
   }
@@ -72,7 +72,7 @@ public class MainForm : Form {
     if (e.Button != MouseButtons.Right) return; tree.SelectedNode = e.Node;
     var m = new ContextMenuStrip(); var t = e.Node.Tag;
     if (t is Project) m.Items.Add("New Scene", null, (a, b) => { proj.Scenes.Add(new Scene { Name = "Scene" + (proj.Scenes.Count + 1) }); RefreshTree(); });
-    if (t is Scene || t is Inst) foreach (var c in new[] { "Frame", "TextLabel", "ImageLabel" })
+    if (t is Scene || t is Inst) foreach (var c in new[] { "Frame", "TextLabel", "ImageLabel", "UIGridLayout" })
       m.Items.Add("Insert " + c, null, (a, b) => Insert(t, c));
     if (t is Scene sc) { m.Items.Add("Set as Start Scene", null, (a, b) => proj.StartScene = sc.Name);
       m.Items.Add("Open Script", null, (a, b) => { proj.Save(dir); Process.Start(new ProcessStartInfo(Path.Combine(dir, $"scenes/{sc.Name}.luau")) { UseShellExecute = true }); }); }
@@ -104,12 +104,30 @@ public class MainForm : Form {
   static Rectangle Place(Inst i, Rectangle p) => new(
     p.X + (int)(p.Width * i.ScaleX) + i.X, p.Y + (int)(p.Height * i.ScaleY) + i.Y,
     (int)(p.Width * i.ScaleW) + i.W, (int)(p.Height * i.ScaleH) + i.H);
+    static List<(Inst i, Rectangle r)> Layout(List<Inst> kids, Rectangle p) {
+    var g = kids.FirstOrDefault(k => k.Class == "UIGridLayout");
+    var items = kids.Where(k => k.Class != "UIGridLayout" && k.Visible);
+    List<(Inst i, Rectangle r)> list;
+    if (g == null) list = items.Select(k => (k, Place(k, p))).ToList();
+    else {
+      int cw = (int)(p.Width * g.Cell[0] + g.Cell[1]), ch = (int)(p.Height * g.Cell[2] + g.Cell[3]);
+      int px = (int)(p.Width * g.Pad[0] + g.Pad[1]), py = (int)(p.Height * g.Pad[2] + g.Pad[3]);
+      int cols = cw + px > 0 ? Math.Max(1, (p.Width + px) / (cw + px)) : 1;
+      if (g.FillDirectionMaxCells > 0) cols = Math.Min(cols, g.FillDirectionMaxCells);
+      list = items.OrderBy(k => k.LayoutOrder).Select((k, n) => {
+        int dx = n % cols * (cw + px), dy = n / cols * (ch + py);
+        int x = (g.StartCorner & 1) != 0 ? p.Right - cw - dx : p.X + dx;
+        int y = (g.StartCorner & 2) != 0 ? p.Bottom - ch - dy : p.Y + dy;
+        return (k, new Rectangle(x, y, cw, ch));
+      }).ToList();
+    }
+    return list.OrderBy(t => t.i.Layer).ToList();
+  }
   void Render(Graphics g) {
     g.FillRectangle(Brushes.Black, Stage);
-    if (cur != null) foreach (var i in cur.Children) Draw(g, i, Stage);
+    if (cur != null) foreach (var (i, r) in Layout(cur.Children, Stage)) Draw(g, i, r);
   }
-  void Draw(Graphics g, Inst i, Rectangle parent) {
-    if (!i.Visible) return; var r = Place(i, parent);
+  void Draw(Graphics g, Inst i, Rectangle r) {
     if (i.Class == "Frame") { using var b = new SolidBrush(C(i.Color)); g.FillRectangle(b, r); }
     else if (i.Class == "TextLabel") { using var f = new Font("Segoe UI", i.TextSize * 0.75f); using var b = new SolidBrush(C(i.TextColor)); g.DrawString(i.Text, f, b, r.X, r.Y); }
     else if (i.Class == "ImageLabel" && i.Image != "") {
@@ -118,17 +136,20 @@ public class MainForm : Form {
       if (imgs.TryGetValue(p, out var im)) g.DrawImage(im, r);
     }
     if (i == sel) g.DrawRectangle(Pens.Cyan, r);
-    foreach (var c in i.Children) Draw(g, c, r);
+    foreach (var (c, cr) in Layout(i.Children, r)) Draw(g, c, cr);
   }
-  Inst Hit(IEnumerable<Inst> l, Point pt, Rectangle parent) {
-    foreach (var i in l.Reverse()) { if (!i.Visible) continue; var r = Place(i, parent);
+  Inst Hit(List<Inst> l, Point pt, Rectangle parent) {
+    var items = Layout(l, parent); items.Reverse();
+    foreach (var (i, r) in items) {
       var c = Hit(i.Children, pt, r); if (c != null) return c;
-      if (r.Contains(pt)) return i; }
+      if (r.Contains(pt)) return i;
+    }
     return null;
   }
+  static bool InGrid(List<Inst> l, Inst t) => l.Contains(t) ? l.Any(k => k.Class == "UIGridLayout") : l.Any(k => InGrid(k.Children, t));
   void CanvasDown(object s, MouseEventArgs e) {
     if (cur == null) return; var h = Hit(cur.Children, e.Location, Stage); if (h == null) return;
-    sel = h; grid.SelectedObject = h; dragging = true; dragOff = new Point(e.X - h.X, e.Y - h.Y); canvas.Invalidate();
+    sel = h; grid.SelectedObject = h; dragging = !InGrid(cur.Children, h); dragOff = new Point(e.X - h.X, e.Y - h.Y); canvas.Invalidate();
   }
   void CanvasMove(object s, MouseEventArgs e) {
     if (!dragging || sel == null) return; sel.X += e.X - dragOff.X - sel.X; sel.Y += e.Y - dragOff.Y - sel.Y;
