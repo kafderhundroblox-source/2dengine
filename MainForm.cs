@@ -14,7 +14,7 @@ public class MainForm : Form {
       if (fb.ShowDialog() != DialogResult.OK) { Environment.Exit(0); }
       dir = fb.SelectedPath;
     }
-    proj = Project.Load(dir); Project.WriteStarterScripts(dir); cur = proj.Scenes.FirstOrDefault();
+    ImagePicker.ProjectDir = dir; proj = Project.Load(dir); Project.WriteStarterScripts(dir); cur = proj.Scenes.FirstOrDefault();
     typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(canvas, true);
     canvas.Paint += (s, e) => Render(e.Graphics);
     canvas.MouseDown += CanvasDown; canvas.MouseMove += CanvasMove; canvas.MouseUp += (s, e) => dragging = false;
@@ -76,6 +76,7 @@ public class MainForm : Form {
       m.Items.Add("Insert " + c, null, (a, b) => Insert(t, c));
     if (t is Scene sc) { m.Items.Add("Set as Start Scene", null, (a, b) => proj.StartScene = sc.Name);
       m.Items.Add("Open Script", null, (a, b) => { proj.Save(dir); Process.Start(new ProcessStartInfo(Path.Combine(dir, $"scenes/{sc.Name}.luau")) { UseShellExecute = true }); }); }
+        if (t is Inst di) m.Items.Add("Duplicate", null, (a, b) => Duplicate(di, e.Node.Parent.Tag));
     if (t is Scene || t is Inst) m.Items.Add("Delete", null, (a, b) => DeleteSelected());
     m.Show(tree, e.Location);
   }
@@ -83,6 +84,11 @@ public class MainForm : Form {
     var i = new Inst { Class = cls, Name = cls, Text = cls == "TextLabel" ? "Label" : "" };
     if (cls == "Frame") i.Color = "#888888"; if (cls == "TextLabel") i.TextColor = "#ffffff";
     (parent is Scene s ? s.Children : ((Inst)parent).Children).Add(i); RefreshTree(); canvas.Invalidate();
+  }
+    void Duplicate(Inst i, object parent) {
+    var copy = System.Text.Json.JsonSerializer.Deserialize<Inst>(System.Text.Json.JsonSerializer.Serialize(i));
+    var list = parent is Scene s ? s.Children : ((Inst)parent).Children;
+    list.Insert(list.IndexOf(i) + 1, copy); RefreshTree(); canvas.Invalidate();
   }
   void DeleteSelected() {
     var n = tree.SelectedNode; if (n == null) return;
@@ -94,29 +100,34 @@ public class MainForm : Form {
   // ---------- Canvas ----------
   const int OX = 20, OY = 20;
   Color C(string h) { try { return ColorTranslator.FromHtml(h); } catch { return Color.White; } }
+    Rectangle Stage => new(OX, OY, proj.Width, proj.Height);
+  static Rectangle Place(Inst i, Rectangle p) => new(
+    p.X + (int)(p.Width * i.ScaleX) + i.X, p.Y + (int)(p.Height * i.ScaleY) + i.Y,
+    (int)(p.Width * i.ScaleW) + i.W, (int)(p.Height * i.ScaleH) + i.H);
   void Render(Graphics g) {
-    g.FillRectangle(Brushes.Black, OX, OY, proj.Width, proj.Height);
-    if (cur != null) foreach (var i in cur.Children) Draw(g, i, OX, OY);
+    g.FillRectangle(Brushes.Black, Stage);
+    if (cur != null) foreach (var i in cur.Children) Draw(g, i, Stage);
   }
-  void Draw(Graphics g, Inst i, int ox, int oy) {
-    if (!i.Visible) return; int x = ox + i.X, y = oy + i.Y;
-    if (i.Class == "Frame") { using var b = new SolidBrush(C(i.Color)); g.FillRectangle(b, x, y, i.W, i.H); }
-    else if (i.Class == "TextLabel") { using var f = new Font("Segoe UI", i.TextSize * 0.75f); using var b = new SolidBrush(C(i.TextColor)); g.DrawString(i.Text, f, b, x, y); }
+  void Draw(Graphics g, Inst i, Rectangle parent) {
+    if (!i.Visible) return; var r = Place(i, parent);
+    if (i.Class == "Frame") { using var b = new SolidBrush(C(i.Color)); g.FillRectangle(b, r); }
+    else if (i.Class == "TextLabel") { using var f = new Font("Segoe UI", i.TextSize * 0.75f); using var b = new SolidBrush(C(i.TextColor)); g.DrawString(i.Text, f, b, r.X, r.Y); }
     else if (i.Class == "ImageLabel" && i.Image != "") {
       var p = Path.Combine(dir, i.Image);
       if (!imgs.ContainsKey(p) && File.Exists(p)) imgs[p] = Image.FromFile(p);
-      if (imgs.TryGetValue(p, out var im)) g.DrawImage(im, x, y, i.W, i.H);
+      if (imgs.TryGetValue(p, out var im)) g.DrawImage(im, r);
     }
-    if (i == sel) g.DrawRectangle(Pens.Cyan, x, y, i.W, i.H);
-    foreach (var c in i.Children) Draw(g, c, x, y);
+    if (i == sel) g.DrawRectangle(Pens.Cyan, r);
+    foreach (var c in i.Children) Draw(g, c, r);
   }
-  Inst Hit(IEnumerable<Inst> l, int px, int py, int ox, int oy) {
-    foreach (var i in l.Reverse()) { if (!i.Visible) continue; int x = ox + i.X, y = oy + i.Y;
-      var c = Hit(i.Children, px, py, x, y); if (c != null) return c;
-      if (px >= x && py >= y && px < x + i.W && py < y + i.H) return i; } return null;
+  Inst Hit(IEnumerable<Inst> l, Point pt, Rectangle parent) {
+    foreach (var i in l.Reverse()) { if (!i.Visible) continue; var r = Place(i, parent);
+      var c = Hit(i.Children, pt, r); if (c != null) return c;
+      if (r.Contains(pt)) return i; }
+    return null;
   }
   void CanvasDown(object s, MouseEventArgs e) {
-    if (cur == null) return; var h = Hit(cur.Children, e.X, e.Y, OX, OY); if (h == null) return;
+    if (cur == null) return; var h = Hit(cur.Children, e.Location, Stage); if (h == null) return;
     sel = h; grid.SelectedObject = h; dragging = true; dragOff = new Point(e.X - h.X, e.Y - h.Y); canvas.Invalidate();
   }
   void CanvasMove(object s, MouseEventArgs e) {
