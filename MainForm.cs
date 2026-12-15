@@ -1,0 +1,154 @@
+using System.Diagnostics;
+
+public class MainForm : Form {
+  Project proj; string dir; Scene cur; Inst sel;
+  readonly Panel canvas = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(60, 60, 60) };
+  readonly TreeView tree = new() { LabelEdit = true, HideSelection = false };
+  readonly PropertyGrid grid = new();
+  readonly Dictionary<string, Image> imgs = new();
+  Form explorer, props; Point dragOff; bool dragging;
+
+  public MainForm() {
+    Text = "Luau 2D Engine"; Width = 1100; Height = 720;   // native OS title bar + borders; nothing custom drawn
+    using (var fb = new FolderBrowserDialog { Description = "Choose / create a project folder" }) {
+      if (fb.ShowDialog() != DialogResult.OK) { Environment.Exit(0); }
+      dir = fb.SelectedPath;
+    }
+    proj = Project.Load(dir); Project.WriteStarterScripts(dir); cur = proj.Scenes.FirstOrDefault();
+    typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(canvas, true);
+    canvas.Paint += (s, e) => Render(e.Graphics);
+    canvas.MouseDown += CanvasDown; canvas.MouseMove += CanvasMove; canvas.MouseUp += (s, e) => dragging = false;
+
+    var ts = new ToolStrip();
+    ts.Items.Add("Save", null, (s, e) => proj.Save(dir));
+    ts.Items.Add("▶ Playtest", null, (s, e) => Playtest());
+    ts.Items.Add("Export EXE", null, (s, e) => ExportExe());
+    ts.Items.Add("Export APK", null, (s, e) => ExportApk());
+    var view = new ToolStripDropDownButton("View");
+    view.DropDownItems.Add("Explorer", null, (s, e) => { explorer.Show(); explorer.Activate(); });
+    view.DropDownItems.Add("Properties", null, (s, e) => { props.Show(); props.Activate(); });
+    ts.Items.Add(view);
+    Controls.Add(canvas); Controls.Add(ts);
+
+    grid.PropertyValueChanged += (s, e) => { RefreshTree(); canvas.Invalidate(); };
+    tree.AfterSelect += (s, e) => Select(e.Node.Tag);
+    tree.NodeMouseClick += TreeClick;
+    tree.AfterLabelEdit += (s, e) => { if (e.Label == null) return;
+      if (e.Node.Tag is Inst i) i.Name = e.Label; else if (e.Node.Tag is Scene sc) sc.Name = e.Label;
+      BeginInvoke(() => { RefreshTree(); grid.Refresh(); }); };
+    tree.KeyDown += (s, e) => { if (e.KeyCode == Keys.Delete) DeleteSelected(); if (e.KeyCode == Keys.F2) tree.SelectedNode?.BeginEdit(); };
+    KeyPreview = true; KeyDown += (s, e) => { if (e.Control && e.KeyCode == Keys.S) proj.Save(dir); if (e.KeyCode == Keys.F5) Playtest(); };
+
+    Shown += (s, e) => {
+      // Modeless, resizable tool windows owned by the main window; Windows draws the frame per OS version.
+      explorer = Tool("Explorer", tree, new Rectangle(Left + 10, Top + 90, 260, 480));
+      props = Tool("Properties", grid, new Rectangle(Right - 300, Top + 90, 280, 480));
+      RefreshTree();
+    };
+  }
+
+  Form Tool(string title, Control c, Rectangle b) {
+    var f = new Form { Text = title, FormBorderStyle = FormBorderStyle.SizableToolWindow, ShowInTaskbar = false,
+      StartPosition = FormStartPosition.Manual, Bounds = b, Owner = this };
+    c.Dock = DockStyle.Fill; f.Controls.Add(c);
+    f.FormClosing += (s, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; f.Hide(); } };
+    f.Show(this); return f;
+  }
+
+  // ---------- Explorer ----------
+  void RefreshTree() {
+    tree.BeginUpdate(); tree.Nodes.Clear();
+    var root = tree.Nodes.Add(proj.Name); root.Tag = proj;
+    foreach (var s in proj.Scenes) { var sn = root.Nodes.Add(s.Name); sn.Tag = s; Add(sn, s.Children); }
+    root.ExpandAll(); tree.EndUpdate();
+  }
+  void Add(TreeNode p, List<Inst> l) { foreach (var i in l) { var n = p.Nodes.Add($"{i.Name}  [{i.Class}]"); n.Tag = i; Add(n, i.Children); } }
+  void Select(object o) {
+    grid.SelectedObject = o; sel = o as Inst;
+    for (var n = tree.SelectedNode; n != null; n = n.Parent) if (n.Tag is Scene s) { cur = s; break; }
+    canvas.Invalidate();
+  }
+  void TreeClick(object s, TreeNodeMouseClickEventArgs e) {
+    if (e.Button != MouseButtons.Right) return; tree.SelectedNode = e.Node;
+    var m = new ContextMenuStrip(); var t = e.Node.Tag;
+    if (t is Project) m.Items.Add("New Scene", null, (a, b) => { proj.Scenes.Add(new Scene { Name = "Scene" + (proj.Scenes.Count + 1) }); RefreshTree(); });
+    if (t is Scene || t is Inst) foreach (var c in new[] { "Frame", "TextLabel", "ImageLabel" })
+      m.Items.Add("Insert " + c, null, (a, b) => Insert(t, c));
+    if (t is Scene sc) { m.Items.Add("Set as Start Scene", null, (a, b) => proj.StartScene = sc.Name);
+      m.Items.Add("Open Script", null, (a, b) => { proj.Save(dir); Process.Start(new ProcessStartInfo(Path.Combine(dir, $"scenes/{sc.Name}.luau")) { UseShellExecute = true }); }); }
+    if (t is Scene || t is Inst) m.Items.Add("Delete", null, (a, b) => DeleteSelected());
+    m.Show(tree, e.Location);
+  }
+  void Insert(object parent, string cls) {
+    var i = new Inst { Class = cls, Name = cls, Text = cls == "TextLabel" ? "Label" : "" };
+    if (cls == "Frame") i.Color = "#888888"; if (cls == "TextLabel") i.TextColor = "#ffffff";
+    (parent is Scene s ? s.Children : ((Inst)parent).Children).Add(i); RefreshTree(); canvas.Invalidate();
+  }
+  void DeleteSelected() {
+    var n = tree.SelectedNode; if (n == null) return;
+    if (n.Tag is Scene s) proj.Scenes.Remove(s);
+    else if (n.Tag is Inst i) (n.Parent.Tag is Scene ps ? ps.Children : ((Inst)n.Parent.Tag).Children).Remove(i);
+    grid.SelectedObject = null; sel = null; RefreshTree(); canvas.Invalidate();
+  }
+
+  // ---------- Canvas ----------
+  const int OX = 20, OY = 20;
+  Color C(string h) { try { return ColorTranslator.FromHtml(h); } catch { return Color.White; } }
+  void Render(Graphics g) {
+    g.FillRectangle(Brushes.Black, OX, OY, proj.Width, proj.Height);
+    if (cur != null) foreach (var i in cur.Children) Draw(g, i, OX, OY);
+  }
+  void Draw(Graphics g, Inst i, int ox, int oy) {
+    if (!i.Visible) return; int x = ox + i.X, y = oy + i.Y;
+    if (i.Class == "Frame") { using var b = new SolidBrush(C(i.Color)); g.FillRectangle(b, x, y, i.W, i.H); }
+    else if (i.Class == "TextLabel") { using var f = new Font("Segoe UI", i.TextSize * 0.75f); using var b = new SolidBrush(C(i.TextColor)); g.DrawString(i.Text, f, b, x, y); }
+    else if (i.Class == "ImageLabel" && i.Image != "") {
+      var p = Path.Combine(dir, i.Image);
+      if (!imgs.ContainsKey(p) && File.Exists(p)) imgs[p] = Image.FromFile(p);
+      if (imgs.TryGetValue(p, out var im)) g.DrawImage(im, x, y, i.W, i.H);
+    }
+    if (i == sel) g.DrawRectangle(Pens.Cyan, x, y, i.W, i.H);
+    foreach (var c in i.Children) Draw(g, c, x, y);
+  }
+  Inst Hit(IEnumerable<Inst> l, int px, int py, int ox, int oy) {
+    foreach (var i in l.Reverse()) { if (!i.Visible) continue; int x = ox + i.X, y = oy + i.Y;
+      var c = Hit(i.Children, px, py, x, y); if (c != null) return c;
+      if (px >= x && py >= y && px < x + i.W && py < y + i.H) return i; } return null;
+  }
+  void CanvasDown(object s, MouseEventArgs e) {
+    if (cur == null) return; var h = Hit(cur.Children, e.X, e.Y, OX, OY); if (h == null) return;
+    sel = h; grid.SelectedObject = h; dragging = true; dragOff = new Point(e.X - h.X, e.Y - h.Y); canvas.Invalidate();
+  }
+  void CanvasMove(object s, MouseEventArgs e) {
+    if (!dragging || sel == null) return; sel.X += e.X - dragOff.X - sel.X; sel.Y += e.Y - dragOff.Y - sel.Y;
+    grid.Refresh(); canvas.Invalidate();
+  }
+
+  // ---------- Playtest / Export ----------
+  string RuntimeDir => Path.Combine(AppContext.BaseDirectory, "runtime");
+  string RuntimeExe => Path.Combine(RuntimeDir, "runtime.exe");
+  void Playtest() {
+    proj.Save(dir);
+    if (!File.Exists(RuntimeExe)) { MessageBox.Show("Build Runtime/ first and copy it (with SDL dlls) to a 'runtime' folder next to the editor."); return; }
+    Process.Start(RuntimeExe, $"\"{dir}\"");
+  }
+  static void Copy(string a, string b) {
+    Directory.CreateDirectory(b);
+    foreach (var f in Directory.GetFiles(a)) File.Copy(f, Path.Combine(b, Path.GetFileName(f)), true);
+    foreach (var d in Directory.GetDirectories(a)) Copy(d, Path.Combine(b, Path.GetFileName(d)));
+  }
+  void ExportExe() {
+    proj.Save(dir); if (!File.Exists(RuntimeExe)) { MessageBox.Show("Runtime not found."); return; }
+    using var fb = new FolderBrowserDialog { Description = "Export folder" }; if (fb.ShowDialog() != DialogResult.OK) return;
+    var o = Path.Combine(fb.SelectedPath, proj.Name); Copy(RuntimeDir, o); Copy(dir, Path.Combine(o, "data"));
+    File.Move(Path.Combine(o, "runtime.exe"), Path.Combine(o, proj.Name + ".exe"), true);
+    Process.Start("explorer.exe", o);
+  }
+  void ExportApk() {
+    proj.Save(dir); var android = Path.Combine(AppContext.BaseDirectory, "android");
+    if (!Directory.Exists(android)) { MessageBox.Show("Set up the 'android' Gradle project next to the editor first (see README)."); return; }
+    var assets = Path.Combine(android, "app", "src", "main", "assets", "data");
+    if (Directory.Exists(assets)) Directory.Delete(assets, true); Copy(dir, assets);
+    Process.Start(new ProcessStartInfo("cmd", "/k gradlew.bat assembleDebug") { WorkingDirectory = android, UseShellExecute = true });
+  }
+}
