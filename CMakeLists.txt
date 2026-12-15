@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(runtime CXX)
 set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)   # lets Luau's old cmake_minimum_required work on new CMake
 include(FetchContent)
 set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)
 set(LUAU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -11,5 +12,5 @@ find_package(SDL2 CONFIG REQUIRED)
 find_package(SDL2_ttf CONFIG REQUIRED)
 find_package(SDL2_image CONFIG REQUIRED)
 add_executable(runtime main.cpp)   # on Android: add_library(main SHARED main.cpp)
-target_link_libraries(runtime Luau::VM Luau::Compiler nlohmann_json::nlohmann_json
+target_link_libraries(runtime Luau.VM Luau.Compiler nlohmann_json::nlohmann_json
   SDL2::SDL2 SDL2::SDL2main SDL2_ttf::SDL2_ttf SDL2_image::SDL2_image)
