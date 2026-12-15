@@ -31,7 +31,7 @@ static TTF_Font* font(int sz){ auto& f=fonts[sz];
   if(!f) f=TTF_OpenFont((base+"assets/font.ttf").c_str(),sz);
   if(!f) f=TTF_OpenFont("C:/Windows/Fonts/segoeui.ttf",sz);
   if(!f) f=TTF_OpenFont("/system/fonts/Roboto-Regular.ttf",sz);
-  return f; }{ auto& f=fonts[sz]; if(!f) f=TTF_OpenFont((base+"assets/font.ttf").c_str(),sz); return f; }
+  return f; }
 
 static Node* build(const json& j){
   auto* n=new Node; pool.emplace_back(n); n->id=(int)pool.size();
