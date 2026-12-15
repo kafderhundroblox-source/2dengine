@@ -144,14 +144,14 @@ public class MainForm : Form {
   }
   void Draw(Graphics g, Inst i, Rectangle r) {
     using var path = Shape(i, r);
-    if (i.Class == "Frame") { using var b = new SolidBrush(C(i.Color)); g.FillPath(b, path); }
-    else if (i.Class == "TextLabel") { using var f = new Font("Segoe UI", i.TextSize * 0.75f); using var b = new SolidBrush(C(i.TextColor)); g.DrawString(i.Text, f, b, r.X, r.Y); }
+    if (i.Class == "Frame") { using var b = new SolidBrush(Color.FromArgb((int)(i.Alpha * 255), C(i.Color))); g.FillPath(b, path); }
+    else if (i.Class == "TextLabel") { using var f = new Font("Segoe UI", i.TextSize * 0.75f); using var b = new SolidBrush(Color.FromArgb((int)(i.Alpha * 255), C(i.TextColor))); g.DrawString(i.Text, f, b, r.X, r.Y); }
     else if (i.Class == "ImageLabel" && i.Image != "") {
       var p = Path.Combine(dir, i.Image);
       if (!imgs.ContainsKey(p) && File.Exists(p)) imgs[p] = Image.FromFile(p);
       if (imgs.TryGetValue(p, out var im)) {
         var state = g.Save(); g.SetClip(path, System.Drawing.Drawing2D.CombineMode.Intersect);
-        g.DrawImage(im, r); g.Restore(state);
+        using var at = new System.Drawing.Imaging.ImageAttributes();         at.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = i.Alpha });         g.DrawImage(im, r, 0, 0, im.Width, im.Height, GraphicsUnit.Pixel, at); g.Restore(state);
       }
     }
     if (i == sel) g.DrawRectangle(Pens.Cyan, r);
