@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <SDL.h>
 #include <SDL_ttf.h>
 #include <SDL_image.h>
@@ -13,7 +14,7 @@ using json = nlohmann::json;
 
 struct Node {
   int id; std::string cls, name, text, image;
-  float x=0,y=0,w=100,h=100; float sx=0,sy=0,sw=0,sh=0; SDL_Color c{255,255,255,255}, tc{0,0,0,255};
+  float x=0,y=0,w=100,h=100; float sx=0,sy=0,sw=0,sh=0; int layer=1,order=0,corner=0,maxCells=0; float cell[4]={0,100,0,100},pad[4]={0,5,0,5}; SDL_Color c{255,255,255,255}, tc{0,0,0,255};
   int size=24; bool vis=true, dirty=true; std::vector<Node*> kids; SDL_Texture* tex=nullptr;
 };
 static std::vector<std::unique_ptr<Node>> pool; static Node* root=nullptr;
@@ -40,6 +41,9 @@ static Node* build(const json& j){
   n->c=hexc(j.value("color","#ffffff")); n->tc=hexc(j.value("textColor","#000000"));
   n->text=j.value("text",""); n->size=j.value("textSize",24); n->image=j.value("image","");
   n->vis=j.value("visible",true);  n->sx=j.value("scaleX",0.f); n->sy=j.value("scaleY",0.f); n->sw=j.value("scaleW",0.f); n->sh=j.value("scaleH",0.f);
+  n->layer=j.value("layer",1); n->order=j.value("layoutOrder",0);
+  n->corner=j.value("startCorner",0); n->maxCells=j.value("fillDirectionMaxCells",0);
+  for(int i=0;i<4;i++){ if(j.contains("cell")) n->cell[i]=j["cell"][i]; if(j.contains("pad")) n->pad[i]=j["pad"][i]; }
   if(j.contains("children")) for(auto& k:j["children"]) n->kids.push_back(build(k));
   return n; }
 
@@ -52,14 +56,15 @@ static int l_get(lua_State* S){
   else if(k=="x")lua_pushnumber(S,n->x); else if(k=="y")lua_pushnumber(S,n->y);
   else if(k=="w")lua_pushnumber(S,n->w); else if(k=="h")lua_pushnumber(S,n->h);
   else if(k=="Text")lua_pushstring(S,n->text.c_str()); else if(k=="Name")lua_pushstring(S,n->name.c_str());
-  else if(k=="Visible")lua_pushboolean(S,n->vis); else return 0; return 1; }
+  else if(k=="Visible")lua_pushboolean(S,n->vis);  else if(k=="Layer")lua_pushinteger(S,n->layer); else if(k=="LayoutOrder")lua_pushinteger(S,n->order); else return 0; return 1; }
 static int l_set(lua_State* S){
   Node* n=N(S); std::string k=luaL_checkstring(S,2); if(!n) return 0;
     if(k=="ScaleX")n->sx=luaL_checknumber(S,3); else if(k=="ScaleY")n->sy=luaL_checknumber(S,3);
   else if(k=="ScaleW")n->sw=luaL_checknumber(S,3); else if(k=="ScaleH")n->sh=luaL_checknumber(S,3);
   else if(k=="x")n->x=luaL_checknumber(S,3); else if(k=="y")n->y=luaL_checknumber(S,3);
   else if(k=="w")n->w=luaL_checknumber(S,3); else if(k=="h")n->h=luaL_checknumber(S,3);
-  else if(k=="Text"){n->text=luaL_checkstring(S,3);n->dirty=true;}
+  else if(k=="Text"){std::string v=luaL_checkstring(S,3); if(v!=n->text){n->text=v;n->dirty=true;}}
+  else if(k=="Layer")n->layer=luaL_checkinteger(S,3); else if(k=="LayoutOrder")n->order=luaL_checkinteger(S,3);
   else if(k=="TextSize"){n->size=luaL_checkinteger(S,3);n->dirty=true;}
   else if(k=="Image"){n->image=luaL_checkstring(S,3);n->dirty=true;}
   else if(k=="Color")n->c=hexc(luaL_checkstring(S,3));
@@ -106,8 +111,26 @@ static SDL_FRect screen;
 static SDL_FRect place(Node* n,const SDL_FRect& p){
   return {p.x+p.w*n->sx+n->x, p.y+p.h*n->sy+n->y, p.w*n->sw+n->w, p.h*n->sh+n->h}; }
 
-static void draw(Node* n,const SDL_FRect& p){
-  if(!n->vis) return; SDL_FRect a=place(n,p); SDL_Rect r{(int)a.x,(int)a.y,(int)a.w,(int)a.h};
+using Items=std::vector<std::pair<Node*,SDL_FRect>>;
+static Items layout(const std::vector<Node*>& kids,const SDL_FRect& p){
+  Node* g=nullptr; std::vector<Node*> v; Items o;
+  for(auto* k:kids){ if(k->cls=="UIGridLayout") g=g?g:k; else if(k->vis) v.push_back(k); }
+  float cw=0,ch=0,px=0,py=0; int cols=1;
+  if(g){ std::stable_sort(v.begin(),v.end(),[](Node* a,Node* b){return a->order<b->order;});
+    cw=p.w*g->cell[0]+g->cell[1]; ch=p.h*g->cell[2]+g->cell[3];
+    px=p.w*g->pad[0]+g->pad[1]; py=p.h*g->pad[2]+g->pad[3];
+    if(cw+px>0) cols=std::max(1,(int)((p.w+px)/(cw+px)+0.001f));
+    if(g->maxCells>0) cols=std::min(cols,g->maxCells); }
+  for(int i=0;i<(int)v.size();i++){
+    if(!g){ o.push_back({v[i],place(v[i],p)}); continue; }
+    float dx=(i%cols)*(cw+px), dy=(i/cols)*(ch+py);
+    float x=(g->corner&1)?p.x+p.w-cw-dx:p.x+dx, y=(g->corner&2)?p.y+p.h-ch-dy:p.y+dy;
+    o.push_back({v[i],{x,y,cw,ch}}); }
+  std::stable_sort(o.begin(),o.end(),[](const auto& a,const auto& b){return a.first->layer<b.first->layer;});
+  return o; }
+
+static void draw(Node* n,const SDL_FRect& a){
+  SDL_Rect r{(int)a.x,(int)a.y,(int)a.w,(int)a.h};
   if(n->cls=="Frame"){ SDL_SetRenderDrawColor(R,n->c.r,n->c.g,n->c.b,255); SDL_RenderFillRect(R,&r); }
   else if(n->cls=="TextLabel"){
     if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex); n->tex=nullptr;
@@ -118,13 +141,12 @@ static void draw(Node* n,const SDL_FRect& p){
     if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex);
       n->tex=IMG_LoadTexture_RW(R,SDL_RWFromFile((base+n->image).c_str(),"rb"),1); n->dirty=false; }
     if(n->tex) SDL_RenderCopy(R,n->tex,0,&r); }
-  for(auto* k:n->kids) draw(k,a); }
+  for(auto& [c,cr]:layout(n->kids,a)) draw(c,cr); }
 
-static void order(Node* n,const SDL_FRect& p,std::vector<std::pair<Node*,SDL_FRect>>& o){
-  if(!n->vis) return; SDL_FRect a=place(n,p); o.push_back({n,a});
-  for(auto* k:n->kids) order(k,a,o); }
+static void order(Node* n,const SDL_FRect& a,Items& o){
+  o.push_back({n,a}); for(auto& [c,cr]:layout(n->kids,a)) order(c,cr,o); }
 static void click(float mx,float my){
-  std::vector<std::pair<Node*,SDL_FRect>> o; for(auto* k:root->kids) order(k,screen,o);
+  Items o; for(auto& [k,kr]:layout(root->kids,screen)) order(k,kr,o);
   for(int i=(int)o.size()-1;i>=0;--i){ auto& [n,r]=o[i];
     if(mx>=r.x&&my>=r.y&&mx<r.x+r.w&&my<r.y+r.h){
       lua_getglobal(L,"__fire"); lua_pushinteger(L,n->id); lua_pushstring(L,"OnClick");
@@ -155,5 +177,5 @@ int main(int argc,char** argv){
     if(!pending.empty()){ auto s=pending; pending.clear(); loadScene(s); }
     Uint64 now=SDL_GetPerformanceCounter(); double dt=(now-last)/(double)SDL_GetPerformanceFrequency(); last=now;
     lua_getglobal(L,"Update"); if(lua_isfunction(L,-1)){ lua_pushnumber(L,dt); if(lua_pcall(L,1,0,0)!=0){SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Script error",lua_tostring(L,-1),nullptr);lua_pop(L,1);lua_pushnil(L);lua_setglobal(L,"Update");} } else lua_pop(L,1);
-    SDL_SetRenderDrawColor(R,0,0,0,255); SDL_RenderClear(R); if(root) for(auto* k:root->kids) draw(k,screen); SDL_RenderPresent(R); }
+    SDL_SetRenderDrawColor(R,0,0,0,255); SDL_RenderClear(R); if(root) for(auto& [k,kr]:layout(root->kids,screen)) draw(k,kr); SDL_RenderPresent(R); }
   return 0; }
