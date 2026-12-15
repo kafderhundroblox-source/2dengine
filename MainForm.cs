@@ -64,7 +64,7 @@ public class MainForm : Form {
   }
   void Add(TreeNode p, List<Inst> l) { foreach (var i in l) { var n = p.Nodes.Add($"{i.Name}  [{i.Class}]"); n.Tag = i; Add(n, i.Children); } }
   void Select(object o) {
-        grid.SelectedObject = o is Inst { Class: "UIGridLayout" } gl ? new GridView(gl) : o; sel = o as Inst;
+            grid.SelectedObject = o switch { Inst { Class: "UIGridLayout" } x => new GridView(x), Inst { Class: "UICorner" } x => new CornerView(x), _ => o }; sel = o as Inst;
     for (var n = tree.SelectedNode; n != null; n = n.Parent) if (n.Tag is Scene s) { cur = s; break; }
     canvas.Invalidate();
   }
@@ -72,7 +72,7 @@ public class MainForm : Form {
     if (e.Button != MouseButtons.Right) return; tree.SelectedNode = e.Node;
     var m = new ContextMenuStrip(); var t = e.Node.Tag;
     if (t is Project) m.Items.Add("New Scene", null, (a, b) => { proj.Scenes.Add(new Scene { Name = "Scene" + (proj.Scenes.Count + 1) }); RefreshTree(); });
-    if (t is Scene || t is Inst) foreach (var c in new[] { "Frame", "TextLabel", "ImageLabel", "UIGridLayout" })
+    if (t is Scene || t is Inst) foreach (var c in new[] { "Frame", "TextLabel", "ImageLabel", "UIGridLayout", "UICorner" })
       m.Items.Add("Insert " + c, null, (a, b) => Insert(t, c));
     if (t is Scene sc) { m.Items.Add("Set as Start Scene", null, (a, b) => proj.StartScene = sc.Name);
       m.Items.Add("Open Script", null, (a, b) => { proj.Save(dir); Process.Start(new ProcessStartInfo(Path.Combine(dir, $"scenes/{sc.Name}.luau")) { UseShellExecute = true }); }); }
@@ -101,12 +101,13 @@ public class MainForm : Form {
   const int OX = 20, OY = 20;
   Color C(string h) { try { return ColorTranslator.FromHtml(h); } catch { return Color.White; } }
     Rectangle Stage => new(OX, OY, proj.Width, proj.Height);
-  static Rectangle Place(Inst i, Rectangle p) => new(
-    p.X + (int)(p.Width * i.ScaleX) + i.X, p.Y + (int)(p.Height * i.ScaleY) + i.Y,
-    (int)(p.Width * i.ScaleW) + i.W, (int)(p.Height * i.ScaleH) + i.H);
-    static List<(Inst i, Rectangle r)> Layout(List<Inst> kids, Rectangle p) {
+    static Rectangle Place(Inst i, Rectangle p) {
+    int w = (int)(p.Width * i.ScaleW) + i.W, h = (int)(p.Height * i.ScaleH) + i.H;
+    return new(p.X + (int)(p.Width * i.ScaleX + i.X - w * i.AnchorX), p.Y + (int)(p.Height * i.ScaleY + i.Y - h * i.AnchorY), w, h);
+  }
+  static List<(Inst i, Rectangle r)> Layout(List<Inst> kids, Rectangle p) {
     var g = kids.FirstOrDefault(k => k.Class == "UIGridLayout");
-    var items = kids.Where(k => k.Class != "UIGridLayout" && k.Visible);
+    var items = kids.Where(k => k.Class != "UIGridLayout" && k.Class != "UICorner" && k.Visible);
     List<(Inst i, Rectangle r)> list;
     if (g == null) list = items.Select(k => (k, Place(k, p))).ToList();
     else {
@@ -123,17 +124,35 @@ public class MainForm : Form {
     }
     return list.OrderBy(t => t.i.Layer).ToList();
   }
+  static System.Drawing.Drawing2D.GraphicsPath Shape(Inst i, Rectangle r) {
+    var u = i.Children.FirstOrDefault(k => k.Class == "UICorner");
+    float m = Math.Max(0, Math.Min(r.Width, r.Height));
+    var p = new System.Drawing.Drawing2D.GraphicsPath();
+    void Add(int n, float ax, float ay, float px, float py, float start) {
+      float rad = u == null ? 0 : Math.Clamp(m * u.Radii[n * 2] + u.Radii[n * 2 + 1], 0, m / 2);
+      if (rad > 0) p.AddArc(px - ax * rad * 2, py - ay * rad * 2, rad * 2, rad * 2, start, 90);
+      else p.AddLine(px, py, px, py);
+    }
+    Add(0, 0, 0, r.Left, r.Top, 180); Add(1, 1, 0, r.Right, r.Top, 270);
+    Add(2, 1, 1, r.Right, r.Bottom, 0); Add(3, 0, 1, r.Left, r.Bottom, 90);
+    p.CloseFigure(); return p;
+  }
   void Render(Graphics g) {
+    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
     g.FillRectangle(Brushes.Black, Stage);
     if (cur != null) foreach (var (i, r) in Layout(cur.Children, Stage)) Draw(g, i, r);
   }
   void Draw(Graphics g, Inst i, Rectangle r) {
-    if (i.Class == "Frame") { using var b = new SolidBrush(C(i.Color)); g.FillRectangle(b, r); }
+    using var path = Shape(i, r);
+    if (i.Class == "Frame") { using var b = new SolidBrush(C(i.Color)); g.FillPath(b, path); }
     else if (i.Class == "TextLabel") { using var f = new Font("Segoe UI", i.TextSize * 0.75f); using var b = new SolidBrush(C(i.TextColor)); g.DrawString(i.Text, f, b, r.X, r.Y); }
     else if (i.Class == "ImageLabel" && i.Image != "") {
       var p = Path.Combine(dir, i.Image);
       if (!imgs.ContainsKey(p) && File.Exists(p)) imgs[p] = Image.FromFile(p);
-      if (imgs.TryGetValue(p, out var im)) g.DrawImage(im, r);
+      if (imgs.TryGetValue(p, out var im)) {
+        var state = g.Save(); g.SetClip(path, System.Drawing.Drawing2D.CombineMode.Intersect);
+        g.DrawImage(im, r); g.Restore(state);
+      }
     }
     if (i == sel) g.DrawRectangle(Pens.Cyan, r);
     foreach (var (c, cr) in Layout(i.Children, r)) Draw(g, c, cr);
@@ -142,7 +161,7 @@ public class MainForm : Form {
     var items = Layout(l, parent); items.Reverse();
     foreach (var (i, r) in items) {
       var c = Hit(i.Children, pt, r); if (c != null) return c;
-      if (r.Contains(pt)) return i;
+      using var path = Shape(i, r); if (path.IsVisible(pt)) return i;
     }
     return null;
   }
