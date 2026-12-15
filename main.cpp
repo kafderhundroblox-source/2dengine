@@ -16,7 +16,8 @@ using json = nlohmann::json;
 struct Node {
   int id; std::string cls, name, text, image;
   float x=0,y=0,w=100,h=100; float sx=0,sy=0,sw=0,sh=0; int layer=1,order=0,corner=0,maxCells=0; float cell[4]={0,100,0,100},pad[4]={0,5,0,5}; SDL_Color c{255,255,255,255}, tc{0,0,0,255};  float ax=0,ay=0,rad[8]={0,8,0,8,0,8,0,8};
-  int size=24; bool vis=true, dirty=true; std::vector<Node*> kids; SDL_Texture* tex=nullptr;
+    float alpha=1;
+int size=24; bool vis=true, dirty=true; std::vector<Node*> kids; SDL_Texture* tex=nullptr;
 };
 static std::vector<std::unique_ptr<Node>> pool; static Node* root=nullptr;
 static SDL_Renderer* R; static lua_State* L; static json game;
@@ -42,6 +43,7 @@ static Node* build(const json& j){
   n->c=hexc(j.value("color","#ffffff")); n->tc=hexc(j.value("textColor","#000000"));
   n->text=j.value("text",""); n->size=j.value("textSize",24); n->image=j.value("image","");
   n->vis=j.value("visible",true);  n->sx=j.value("scaleX",0.f); n->sy=j.value("scaleY",0.f); n->sw=j.value("scaleW",0.f); n->sh=j.value("scaleH",0.f);
+  n->alpha=j.value("alpha",1.f);
   n->layer=j.value("layer",1); n->order=j.value("layoutOrder",0);
   n->corner=j.value("startCorner",0); n->maxCells=j.value("fillDirectionMaxCells",0);
   for(int i=0;i<4;i++){ if(j.contains("cell")) n->cell[i]=j["cell"][i]; if(j.contains("pad")) n->pad[i]=j["pad"][i]; }
@@ -59,6 +61,7 @@ static int l_get(lua_State* S){
   else if(k=="x")lua_pushnumber(S,n->x); else if(k=="y")lua_pushnumber(S,n->y);
   else if(k=="w")lua_pushnumber(S,n->w); else if(k=="h")lua_pushnumber(S,n->h);
   else if(k=="Text")lua_pushstring(S,n->text.c_str()); else if(k=="Name")lua_pushstring(S,n->name.c_str());
+  else if(k=="Opacity")lua_pushnumber(S,n->alpha);
   else if(k=="AnchorX")lua_pushnumber(S,n->ax); else if(k=="AnchorY")lua_pushnumber(S,n->ay);
   else if(k=="Visible")lua_pushboolean(S,n->vis);  else if(k=="Layer")lua_pushinteger(S,n->layer); else if(k=="LayoutOrder")lua_pushinteger(S,n->order); else return 0; return 1; }
 static int l_set(lua_State* S){
@@ -68,6 +71,7 @@ static int l_set(lua_State* S){
   else if(k=="x")n->x=luaL_checknumber(S,3); else if(k=="y")n->y=luaL_checknumber(S,3);
   else if(k=="w")n->w=luaL_checknumber(S,3); else if(k=="h")n->h=luaL_checknumber(S,3);
   else if(k=="Text"){std::string v=luaL_checkstring(S,3); if(v!=n->text){n->text=v;n->dirty=true;}}
+  else if(k=="Opacity")n->alpha=luaL_checknumber(S,3);
   else if(k=="AnchorX")n->ax=luaL_checknumber(S,3); else if(k=="AnchorY")n->ay=luaL_checknumber(S,3);
   else if(k=="Layer")n->layer=luaL_checkinteger(S,3); else if(k=="LayoutOrder")n->order=luaL_checkinteger(S,3);
   else if(k=="TextSize"){n->size=luaL_checkinteger(S,3);n->dirty=true;}
@@ -164,16 +168,18 @@ static bool inside(Node* n,const SDL_FRect& a,float x,float y){
 
 static void draw(Node* n,const SDL_FRect& a){
   SDL_Rect r{(int)a.x,(int)a.y,(int)a.w,(int)a.h};
+  Uint8 A=(Uint8)(std::min(std::max(n->alpha,0.f),1.f)*255);
+  if(n->cls=="Frame") shape(n,a,nullptr,{n->c.r,n->c.g,n->c.b,A});
   if(n->cls=="Frame") shape(n,a,nullptr,n->c);
   else if(n->cls=="TextLabel"){
     if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex); n->tex=nullptr;
       if(auto* f=font(n->size)){ auto* s=TTF_RenderUTF8_Blended(f,n->text.c_str(),n->tc);
         if(s){ n->tex=SDL_CreateTextureFromSurface(R,s); SDL_FreeSurface(s);} } n->dirty=false; }
-    if(n->tex){ SDL_Rect d=r; SDL_QueryTexture(n->tex,0,0,&d.w,&d.h); SDL_RenderCopy(R,n->tex,0,&d);} }
+    if(n->tex){ SDL_Rect d=r; SDL_QueryTexture(n->tex,0,0,&d.w,&d.h); SDL_SetTextureAlphaMod(n->tex,A); SDL_RenderCopy(R,n->tex,0,&d);} }
   else if(n->cls=="ImageLabel"){
     if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex);
       n->tex=IMG_LoadTexture_RW(R,SDL_RWFromFile((base+n->image).c_str(),"rb"),1); n->dirty=false; }
-    if(n->tex) shape(n,a,n->tex,{255,255,255,255}); }
+    if(n->tex) { SDL_SetTextureBlendMode(n->tex,SDL_BLENDMODE_BLEND); shape(n,a,n->tex,{255,255,255,A}); } }
   for(auto& [c,cr]:layout(n->kids,a)) draw(c,cr); }
 static void order(Node* n,const SDL_FRect& a,Items& o){
   o.push_back({n,a}); for(auto& [c,cr]:layout(n->kids,a)) order(c,cr,o); }
@@ -193,6 +199,7 @@ int main(int argc,char** argv){
   auto* win=SDL_CreateWindow(game.value("name","Game").c_str(),SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,W,H,SDL_WINDOW_RESIZABLE);
   R=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
   SDL_RenderSetLogicalSize(R,W,H);
+  SDL_SetRenderDrawBlendMode(R,SDL_BLENDMODE_BLEND);
   L=luaL_newstate(); luaL_openlibs(L);
   lua_pushcfunction(L,l_get,"get"); lua_setglobal(L,"__get");
   lua_pushcfunction(L,l_set,"set"); lua_setglobal(L,"__set");
