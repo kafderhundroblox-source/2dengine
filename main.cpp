@@ -115,8 +115,7 @@ static void loadScene(const std::string& name){
 static SDL_FRect screen;
 static SDL_FRect place(Node* n,const SDL_FRect& p){
   float w=p.w*n->sw+n->w, h=p.h*n->sh+n->h;
-  return {p.x+p.w*n->sx+n->x-w*n->ax, p.y+p.h*n->sy+n->y-h*n->ay, w, h}; }{
-  return {p.x+p.w*n->sx+n->x, p.y+p.h*n->sy+n->y, p.w*n->sw+n->w, p.h*n->sh+n->h}; }
+ return {p.x+p.w*n->sx+n->x-w*n->ax, p.y+p.h*n->sy+n->y-h*n->ay, w, h}; }
 
 using Items=std::vector<std::pair<Node*,SDL_FRect>>;
 static Items layout(const std::vector<Node*>& kids,const SDL_FRect& p){
