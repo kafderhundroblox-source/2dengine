@@ -26,10 +26,11 @@ public class Inst {
     get => Format(ScaleW, W, ScaleH, H);
     set { var n = Parse(value); ScaleW = n[0]; W = (int)n[1]; ScaleH = n[2]; H = (int)n[3]; }
   }
-  static string Format(float a, int b, float c, int d) => FormattableString.Invariant($"{{{a}, {b}}}, {{{c}, {d}}}");
-  static float[] Parse(string s) {
+  public static string Format(float a, float b, float c, float d) => FormattableString.Invariant($"{{{a}, {b}}}, {{{c}, {d}}}");
+  public static float[] Parse(string s) {
     var n = Regex.Matches(s, @"-?\d*\.?\d+").Select(m => float.Parse(m.Value, CultureInfo.InvariantCulture)).ToArray();
-    if (n.Length != 4) throw new FormatException("Use {scale, offset}, {scale, offset}");
+    if (n.Length == 2) return new[] { n[0], 0, n[1], 0 };   // "1, 1" means scale only
+    if (n.Length != 4) throw new FormatException("Use x, y or {scale, offset}, {scale, offset}");
     return n;
   }
 
@@ -38,8 +39,25 @@ public class Inst {
   public string Text { get; set; } = "";
   public int TextSize { get; set; } = 24;
   [Editor(typeof(ImagePicker), typeof(UITypeEditor))] public string Image { get; set; } = "";
+    public int Layer { get; set; } = 1;        // lower = further back
+  public int LayoutOrder { get; set; }       // order inside a UIGridLayout
+  [Browsable(false)] public float[] Cell { get; set; } = { 0, 100, 0, 100 };
+  [Browsable(false)] public float[] Pad { get; set; } = { 0, 5, 0, 5 };
+  [Browsable(false)] public int FillDirectionMaxCells { get; set; }
+  [Browsable(false)] public int StartCorner { get; set; }
   public bool Visible { get; set; } = true;
   [Browsable(false)] public List<Inst> Children { get; set; } = new();
+}
+
+public enum Corner { TopLeft, TopRight, BottomLeft, BottomRight }
+public class GridView {
+  readonly Inst i; public GridView(Inst inst) => i = inst;
+  static string F(float[] v) => Inst.Format(v[0], v[1], v[2], v[3]);
+  public string Name { get => i.Name; set => i.Name = value; }
+  public string CellSize { get => F(i.Cell); set => i.Cell = Inst.Parse(value); }
+  public string CellPadding { get => F(i.Pad); set => i.Pad = Inst.Parse(value); }
+  public int FillDirectionMaxCells { get => i.FillDirectionMaxCells; set => i.FillDirectionMaxCells = value; }
+  public Corner StartCorner { get => (Corner)i.StartCorner; set => i.StartCorner = (int)value; }
 }
 
 public class ImagePicker : UITypeEditor {
