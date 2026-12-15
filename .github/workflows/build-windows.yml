@@ -1,0 +1,59 @@
+name: Build Luau 2D Engine (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Arrange folders
+        shell: pwsh
+        run: |
+          if (-not (Test-Path Editor))  { New-Item -ItemType Directory Editor  | Out-Null }
+          if (-not (Test-Path Runtime)) { New-Item -ItemType Directory Runtime | Out-Null }
+          foreach ($f in 'Editor.csproj','MainForm.cs','Model.cs','Program.cs') {
+            if (Test-Path $f) { Move-Item $f Editor/ -Force }
+          }
+          foreach ($f in 'CMakeLists.txt','main.cpp') {
+            if (Test-Path $f) { Move-Item $f Runtime/ -Force }
+          }
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install SDL2 libraries
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install sdl2:x64-windows sdl2-ttf:x64-windows sdl2-image:x64-windows
+
+      - name: Build runtime.exe
+        shell: pwsh
+        run: |
+          cmake -S Runtime -B build -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake --build build --config Release
+
+      - name: Publish editor
+        shell: pwsh
+        run: |
+          dotnet publish Editor -c Release -r win-x64 --self-contained `
+            -p:PublishSingleFile=true -o dist
+
+      - name: Assemble package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist/runtime | Out-Null
+          Copy-Item build/Release/* dist/runtime/ -Recurse -Force
+          Get-ChildItem dist, dist/runtime | Select-Object FullName
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LuauEngine-win-x64
+          path: dist
