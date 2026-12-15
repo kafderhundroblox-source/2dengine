@@ -13,7 +13,7 @@ using json = nlohmann::json;
 
 struct Node {
   int id; std::string cls, name, text, image;
-  float x=0,y=0,w=100,h=100; SDL_Color c{255,255,255,255}, tc{0,0,0,255};
+  float x=0,y=0,w=100,h=100; float sx=0,sy=0,sw=0,sh=0; SDL_Color c{255,255,255,255}, tc{0,0,0,255};
   int size=24; bool vis=true, dirty=true; std::vector<Node*> kids; SDL_Texture* tex=nullptr;
 };
 static std::vector<std::unique_ptr<Node>> pool; static Node* root=nullptr;
@@ -27,7 +27,11 @@ static std::string readFile(const std::string& p){
 static SDL_Color hexc(const std::string& s){
   unsigned v=0; if(s.size()>=7) v=std::stoul(s.substr(1,6),nullptr,16);
   return {(Uint8)(v>>16),(Uint8)(v>>8),(Uint8)v,255}; }
-static TTF_Font* font(int sz){ auto& f=fonts[sz]; if(!f) f=TTF_OpenFont((base+"assets/font.ttf").c_str(),sz); return f; }
+static TTF_Font* font(int sz){ auto& f=fonts[sz];
+  if(!f) f=TTF_OpenFont((base+"assets/font.ttf").c_str(),sz);
+  if(!f) f=TTF_OpenFont("C:/Windows/Fonts/segoeui.ttf",sz);
+  if(!f) f=TTF_OpenFont("/system/fonts/Roboto-Regular.ttf",sz);
+  return f; }{ auto& f=fonts[sz]; if(!f) f=TTF_OpenFont((base+"assets/font.ttf").c_str(),sz); return f; }
 
 static Node* build(const json& j){
   auto* n=new Node; pool.emplace_back(n); n->id=(int)pool.size();
@@ -35,7 +39,7 @@ static Node* build(const json& j){
   n->x=j.value("x",0.f); n->y=j.value("y",0.f); n->w=j.value("w",100.f); n->h=j.value("h",100.f);
   n->c=hexc(j.value("color","#ffffff")); n->tc=hexc(j.value("textColor","#000000"));
   n->text=j.value("text",""); n->size=j.value("textSize",24); n->image=j.value("image","");
-  n->vis=j.value("visible",true);
+  n->vis=j.value("visible",true);  n->sx=j.value("scaleX",0.f); n->sy=j.value("scaleY",0.f); n->sw=j.value("scaleW",0.f); n->sh=j.value("scaleH",0.f);
   if(j.contains("children")) for(auto& k:j["children"]) n->kids.push_back(build(k));
   return n; }
 
@@ -43,13 +47,17 @@ static Node* build(const json& j){
 static Node* N(lua_State* S){ int id=luaL_checkinteger(S,1); return (id>=1&&id<=(int)pool.size())?pool[id-1].get():nullptr; }
 static int l_get(lua_State* S){
   Node* n=N(S); std::string k=luaL_checkstring(S,2); if(!n) return 0;
-  if(k=="x")lua_pushnumber(S,n->x); else if(k=="y")lua_pushnumber(S,n->y);
+    if(k=="ScaleX")lua_pushnumber(S,n->sx); else if(k=="ScaleY")lua_pushnumber(S,n->sy);
+  else if(k=="ScaleW")lua_pushnumber(S,n->sw); else if(k=="ScaleH")lua_pushnumber(S,n->sh);
+  else if(k=="x")lua_pushnumber(S,n->x); else if(k=="y")lua_pushnumber(S,n->y);
   else if(k=="w")lua_pushnumber(S,n->w); else if(k=="h")lua_pushnumber(S,n->h);
   else if(k=="Text")lua_pushstring(S,n->text.c_str()); else if(k=="Name")lua_pushstring(S,n->name.c_str());
   else if(k=="Visible")lua_pushboolean(S,n->vis); else return 0; return 1; }
 static int l_set(lua_State* S){
   Node* n=N(S); std::string k=luaL_checkstring(S,2); if(!n) return 0;
-  if(k=="x")n->x=luaL_checknumber(S,3); else if(k=="y")n->y=luaL_checknumber(S,3);
+    if(k=="ScaleX")n->sx=luaL_checknumber(S,3); else if(k=="ScaleY")n->sy=luaL_checknumber(S,3);
+  else if(k=="ScaleW")n->sw=luaL_checknumber(S,3); else if(k=="ScaleH")n->sh=luaL_checknumber(S,3);
+  else if(k=="x")n->x=luaL_checknumber(S,3); else if(k=="y")n->y=luaL_checknumber(S,3);
   else if(k=="w")n->w=luaL_checknumber(S,3); else if(k=="h")n->h=luaL_checknumber(S,3);
   else if(k=="Text"){n->text=luaL_checkstring(S,3);n->dirty=true;}
   else if(k=="TextSize"){n->size=luaL_checkinteger(S,3);n->dirty=true;}
@@ -81,7 +89,7 @@ function __fire(id,ev) local f=cb[id..ev] if f then f() return true end return f
 static bool run(const std::string& src,const char* name){
   size_t n; char* bc=luau_compile(src.data(),src.size(),nullptr,&n);
   int r=luau_load(L,name,bc,n,0); free(bc);
-  if(r!=0||lua_pcall(L,0,0,0)!=0){ SDL_Log("Lua: %s",lua_tostring(L,-1)); lua_pop(L,1); return false; }
+  if(r!=0||lua_pcall(L,0,0,0)!=0){ SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Script error",lua_tostring(L,-1),nullptr); lua_pop(L,1); return false; }
   return true; }
 
 static void loadScene(const std::string& name){
@@ -94,8 +102,12 @@ static void loadScene(const std::string& name){
     return; }
   SDL_Log("Scene not found: %s",name.c_str()); }
 
-static void draw(Node* n,float ox,float oy){
-  if(!n->vis) return; SDL_Rect r{(int)(ox+n->x),(int)(oy+n->y),(int)n->w,(int)n->h};
+static SDL_FRect screen;
+static SDL_FRect place(Node* n,const SDL_FRect& p){
+  return {p.x+p.w*n->sx+n->x, p.y+p.h*n->sy+n->y, p.w*n->sw+n->w, p.h*n->sh+n->h}; }
+
+static void draw(Node* n,const SDL_FRect& p){
+  if(!n->vis) return; SDL_FRect a=place(n,p); SDL_Rect r{(int)a.x,(int)a.y,(int)a.w,(int)a.h};
   if(n->cls=="Frame"){ SDL_SetRenderDrawColor(R,n->c.r,n->c.g,n->c.b,255); SDL_RenderFillRect(R,&r); }
   else if(n->cls=="TextLabel"){
     if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex); n->tex=nullptr;
@@ -106,13 +118,13 @@ static void draw(Node* n,float ox,float oy){
     if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex);
       n->tex=IMG_LoadTexture_RW(R,SDL_RWFromFile((base+n->image).c_str(),"rb"),1); n->dirty=false; }
     if(n->tex) SDL_RenderCopy(R,n->tex,0,&r); }
-  for(auto* k:n->kids) draw(k,ox+n->x,oy+n->y); }
+  for(auto* k:n->kids) draw(k,a); }
 
-static void order(Node* n,float ox,float oy,std::vector<std::pair<Node*,SDL_FRect>>& o){
-  if(!n->vis) return; float ax=ox+n->x, ay=oy+n->y; o.push_back({n,{ax,ay,n->w,n->h}});
-  for(auto* k:n->kids) order(k,ax,ay,o); }
+static void order(Node* n,const SDL_FRect& p,std::vector<std::pair<Node*,SDL_FRect>>& o){
+  if(!n->vis) return; SDL_FRect a=place(n,p); o.push_back({n,a});
+  for(auto* k:n->kids) order(k,a,o); }
 static void click(float mx,float my){
-  std::vector<std::pair<Node*,SDL_FRect>> o; for(auto* k:root->kids) order(k,0,0,o);
+  std::vector<std::pair<Node*,SDL_FRect>> o; for(auto* k:root->kids) order(k,screen,o);
   for(int i=(int)o.size()-1;i>=0;--i){ auto& [n,r]=o[i];
     if(mx>=r.x&&my>=r.y&&mx<r.x+r.w&&my<r.y+r.h){
       lua_getglobal(L,"__fire"); lua_pushinteger(L,n->id); lua_pushstring(L,"OnClick");
@@ -123,7 +135,7 @@ int main(int argc,char** argv){
   SDL_Init(SDL_INIT_VIDEO); TTF_Init(); IMG_Init(IMG_INIT_PNG|IMG_INIT_JPG);
   game=json::parse(readFile("game.json"),nullptr,false);
   if(game.is_discarded()){ SDL_Log("Cannot read game.json in %s",base.c_str()); return 1; }
-  int W=game.value("width",800),H=game.value("height",600);
+  int W=game.value("width",800),H=game.value("height",600);  screen={0,0,(float)W,(float)H};
   auto* win=SDL_CreateWindow(game.value("name","Game").c_str(),SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,W,H,SDL_WINDOW_RESIZABLE);
   R=SDL_CreateRenderer(win,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
   SDL_RenderSetLogicalSize(R,W,H);
@@ -142,6 +154,6 @@ int main(int argc,char** argv){
       if(e.type==SDL_MOUSEBUTTONDOWN){ float lx,ly; SDL_RenderWindowToLogical(R,e.button.x,e.button.y,&lx,&ly); if(root) click(lx,ly); } }
     if(!pending.empty()){ auto s=pending; pending.clear(); loadScene(s); }
     Uint64 now=SDL_GetPerformanceCounter(); double dt=(now-last)/(double)SDL_GetPerformanceFrequency(); last=now;
-    lua_getglobal(L,"Update"); if(lua_isfunction(L,-1)){ lua_pushnumber(L,dt); if(lua_pcall(L,1,0,0)!=0){SDL_Log("%s",lua_tostring(L,-1));lua_pop(L,1);} } else lua_pop(L,1);
-    SDL_SetRenderDrawColor(R,0,0,0,255); SDL_RenderClear(R); if(root) draw(root,0,0); SDL_RenderPresent(R); }
+    lua_getglobal(L,"Update"); if(lua_isfunction(L,-1)){ lua_pushnumber(L,dt); if(lua_pcall(L,1,0,0)!=0){SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Script error",lua_tostring(L,-1),nullptr);lua_pop(L,1);lua_pushnil(L);lua_setglobal(L,"Update");} } else lua_pop(L,1);
+    SDL_SetRenderDrawColor(R,0,0,0,255); SDL_RenderClear(R); if(root) for(auto* k:root->kids) draw(k,screen); SDL_RenderPresent(R); }
   return 0; }
