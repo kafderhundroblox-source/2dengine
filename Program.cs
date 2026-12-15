@@ -1,2 +1,19 @@
-ApplicationConfiguration.Initialize();
-Application.Run(new MainForm());
+using System;
+using System.Windows.Forms;
+
+static class Program
+{
+    [STAThread]
+    static void Main()
+    {
+        try
+        {
+            ApplicationConfiguration.Initialize();
+            Application.Run(new MainForm());
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.ToString(), "Editor crashed");
+        }
+    }
+}
