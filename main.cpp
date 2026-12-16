@@ -196,7 +196,6 @@ static void draw(Node* n,const SDL_FRect& a){
   SDL_Rect r{(int)a.x,(int)a.y,(int)a.w,(int)a.h};
   Uint8 A=(Uint8)(std::min(std::max(n->alpha,0.f),1.f)*255);
   if(n->cls=="Frame") shape(n,a,nullptr,{n->c.r,n->c.g,n->c.b,A});
-  if(n->cls=="Frame") shape(n,a,nullptr,n->c);
   else if(n->cls=="TextLabel"){
     if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex); n->tex=nullptr;
       if(auto* f=font(n->size)){ auto* s=TTF_RenderUTF8_Blended(f,n->text.c_str(),n->tc);
