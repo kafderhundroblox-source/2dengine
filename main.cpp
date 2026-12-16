@@ -3,6 +3,7 @@
 #include <SDL.h>
 #include <SDL_ttf.h>
 #include <SDL_image.h>
+#include <SDL_mixer.h>
 #include <nlohmann/json.hpp>
 #include <lua.h>
 #include <lualib.h>
@@ -17,12 +18,15 @@ struct Node {
   int id; std::string cls, name, text, image;
   float x=0,y=0,w=100,h=100; float sx=0,sy=0,sw=0,sh=0; int layer=1,order=0,corner=0,maxCells=0; float cell[4]={0,100,0,100},pad[4]={0,5,0,5}; SDL_Color c{255,255,255,255}, tc{0,0,0,255};  float ax=0,ay=0,rad[8]={0,8,0,8,0,8,0,8};
     float alpha=1;
-int size=24; bool vis=true, dirty=true; std::vector<Node*> kids; SDL_Texture* tex=nullptr;
+  int tx=0,ty=0,hAlign=0,vAlign=0,smode=0,channel=-1; float shx=4,shy=4,spread=0,blur=6,volume=1;
+  bool looped=false,autoPlay=false; std::string audio;
+  int size=24; bool vis=true, dirty=true; std::vector<Node*> kids; SDL_Texture* tex=nullptr;
 };
 static std::vector<std::unique_ptr<Node>> pool; static Node* root=nullptr;
 static SDL_Renderer* R; static lua_State* L; static json game;
 static std::string base="data/", pending; static bool quitReq=false;
 static std::map<int,TTF_Font*> fonts;
+static std::map<std::string,Mix_Chunk*> sounds;
 
 static std::string readFile(const std::string& p){
   size_t n=0; void* d=SDL_LoadFile((base+p).c_str(),&n); std::string s;
@@ -35,6 +39,17 @@ static TTF_Font* font(int sz){ auto& f=fonts[sz];
   if(!f) f=TTF_OpenFont("C:/Windows/Fonts/segoeui.ttf",sz);
   if(!f) f=TTF_OpenFont("/system/fonts/Roboto-Regular.ttf",sz);
   return f; }
+
+static void stopSound(Node* n){
+  if(n->channel>=0 && Mix_Playing(n->channel) && Mix_GetChunk(n->channel)==sounds[n->audio]) Mix_HaltChannel(n->channel);
+  n->channel=-1; }
+static void playSound(Node* n){
+  if(n->audio.empty()) return;
+  auto& c=sounds[n->audio];
+  if(!c) c=Mix_LoadWAV_RW(SDL_RWFromFile((base+n->audio).c_str(),"rb"),1);
+  if(!c){ SDL_Log("Audio: %s",Mix_GetError()); return; }
+  stopSound(n); n->channel=Mix_PlayChannel(-1,c,n->looped?-1:0);
+  if(n->channel>=0) Mix_Volume(n->channel,(int)(n->volume*MIX_MAX_VOLUME)); }
 
 static Node* build(const json& j){
   auto* n=new Node; pool.emplace_back(n); n->id=(int)pool.size();
@@ -49,6 +64,10 @@ static Node* build(const json& j){
   for(int i=0;i<4;i++){ if(j.contains("cell")) n->cell[i]=j["cell"][i]; if(j.contains("pad")) n->pad[i]=j["pad"][i]; }
   n->ax=j.value("anchorX",0.f); n->ay=j.value("anchorY",0.f);
   if(j.contains("radii")) for(int i=0;i<8;i++) n->rad[i]=j["radii"][i];
+  n->tx=j.value("textX",0); n->ty=j.value("textY",0); n->hAlign=j.value("hAlign",0); n->vAlign=j.value("vAlign",0);
+  n->shx=j.value("shadowX",4.f); n->shy=j.value("shadowY",4.f); n->spread=j.value("spread",0.f); n->blur=j.value("blur",6.f);
+  n->smode=j.value("shadowMode",0); n->audio=j.value("audio",""); n->volume=j.value("volume",1.f);
+  n->looped=j.value("looped",false); n->autoPlay=j.value("autoPlay",false);
   if(j.contains("children")) for(auto& k:j["children"]) n->kids.push_back(build(k));
   return n; }
 
@@ -62,6 +81,7 @@ static int l_get(lua_State* S){
   else if(k=="w")lua_pushnumber(S,n->w); else if(k=="h")lua_pushnumber(S,n->h);
   else if(k=="Text")lua_pushstring(S,n->text.c_str()); else if(k=="Name")lua_pushstring(S,n->name.c_str());
   else if(k=="Opacity")lua_pushnumber(S,n->alpha);
+  else if(k=="Volume")lua_pushnumber(S,n->volume); else if(k=="Looped")lua_pushboolean(S,n->looped);
   else if(k=="AnchorX")lua_pushnumber(S,n->ax); else if(k=="AnchorY")lua_pushnumber(S,n->ay);
   else if(k=="Visible")lua_pushboolean(S,n->vis);  else if(k=="Layer")lua_pushinteger(S,n->layer); else if(k=="LayoutOrder")lua_pushinteger(S,n->order); else return 0; return 1; }
 static int l_set(lua_State* S){
@@ -72,12 +92,15 @@ static int l_set(lua_State* S){
   else if(k=="w")n->w=luaL_checknumber(S,3); else if(k=="h")n->h=luaL_checknumber(S,3);
   else if(k=="Text"){std::string v=luaL_checkstring(S,3); if(v!=n->text){n->text=v;n->dirty=true;}}
   else if(k=="Opacity")n->alpha=luaL_checknumber(S,3);
+  else if(k=="Volume"){ n->volume=std::min(std::max((float)luaL_checknumber(S,3),0.f),1.f);
+    if(n->channel>=0) Mix_Volume(n->channel,(int)(n->volume*MIX_MAX_VOLUME)); }
+  else if(k=="Looped")n->looped=lua_toboolean(S,3);
   else if(k=="AnchorX")n->ax=luaL_checknumber(S,3); else if(k=="AnchorY")n->ay=luaL_checknumber(S,3);
   else if(k=="Layer")n->layer=luaL_checkinteger(S,3); else if(k=="LayoutOrder")n->order=luaL_checkinteger(S,3);
   else if(k=="TextSize"){n->size=luaL_checkinteger(S,3);n->dirty=true;}
   else if(k=="Image"){n->image=luaL_checkstring(S,3);n->dirty=true;}
   else if(k=="Color")n->c=hexc(luaL_checkstring(S,3));
-  else if(k=="TextColor"){n->tc=hexc(luaL_checkstring(S,3));n->dirty=true;}
+  else if(k=="TextColor")n->tc=hexc(luaL_checkstring(S,3));
   else if(k=="Visible")n->vis=lua_toboolean(S,3); return 0; }
 static Node* find(Node* n,const std::string& s){
   if(n->name==s) return n; for(auto* k:n->kids) if(auto* r=find(k,s)) return r; return nullptr; }
@@ -91,6 +114,8 @@ static int l_children(lua_State* S){ Node* n=N(S); lua_newtable(S); int i=1;
 static int l_parent(lua_State* S){ Node* n=N(S);
   for(auto& p:pool) if(p.get()!=root) for(auto* c:p->kids) if(c==n){ lua_pushinteger(S,p->id); return 1; }
   lua_pushnil(S); return 1; }
+static int l_play(lua_State* S){ if(Node* n=N(S)) playSound(n); return 0; }
+static int l_stop(lua_State* S){ if(Node* n=N(S)) stopSound(n); return 0; }
 static int l_load(lua_State* S){ pending=luaL_checkstring(S,1); return 0; }
 static int l_quit(lua_State*){ quitReq=true; return 0; }
 static int l_key(lua_State* S){ auto* ks=SDL_GetKeyboardState(nullptr);
@@ -104,6 +129,8 @@ local function wrap(id) if not id then return nil end
 function methods.FindFirstChild(self,name) return wrap(__child(rawget(self,"id"),name)) end
 function methods.GetChildren(self) local t={}
   for i,id in ipairs(__children(rawget(self,"id"))) do t[i]=wrap(id) end return t end
+function methods.Play(self) __play(rawget(self,"id")) end
+function methods.Stop(self) __stop(rawget(self,"id")) end
 function MT.__index(t,k)
   if methods[k] then return methods[k] end
   local id=rawget(t,"id")
@@ -134,10 +161,11 @@ static bool run(const std::string& src,const char* name){
 
 static void loadScene(const std::string& name){
   for(auto& n:pool) if(n->tex) SDL_DestroyTexture(n->tex);
-  pool.clear(); root=nullptr; lua_getglobal(L,"__reset"); lua_pcall(L,0,0,0);
+  pool.clear(); root=nullptr; Mix_HaltChannel(-1); lua_getglobal(L,"__reset"); lua_pcall(L,0,0,0);
   for(auto& s:game["scenes"]) if(s["name"]==name){
     root=new Node; pool.emplace_back(root); root->id=1; root->cls="Scene";
     if(s.contains("children")) for(auto& k:s["children"]) root->kids.push_back(build(k));
+    for(auto& n:pool) if(n->autoPlay) playSound(n.get());
     std::string sc=s.value("script",""); if(!sc.empty()) run(readFile(sc),sc.c_str());
     return; }
   SDL_Log("Scene not found: %s",name.c_str()); }
@@ -148,33 +176,34 @@ static SDL_FRect place(Node* n,const SDL_FRect& p){
  return {p.x+p.w*n->sx+n->x-w*n->ax, p.y+p.h*n->sy+n->y-h*n->ay, w, h}; }
 
 using Items=std::vector<std::pair<Node*,SDL_FRect>>;
+static bool isGui(const Node* n){ return n->cls=="Frame"||n->cls=="TextLabel"||n->cls=="ImageLabel"; }
 static Items layout(const std::vector<Node*>& kids,const SDL_FRect& p){
   Node* g=nullptr; std::vector<Node*> v; Items o;
-  for(auto* k:kids){ if(k->cls=="UIGridLayout") g=g?g:k; else if(k->cls!="UICorner"&&k->vis) v.push_back(k); }
-  float cw=0,ch=0,px=0,py=0; int cols=1;
+  for(auto* k:kids){ if(k->cls=="ListLayout") g=g?g:k; else if(isGui(k)&&k->vis) v.push_back(k); }
+  float cw=0,ch=0,px=0,py=0,top=p.y; int cols=1, count=(int)v.size();
   if(g){ std::stable_sort(v.begin(),v.end(),[](Node* a,Node* b){return a->order<b->order;});
     cw=p.w*g->cell[0]+g->cell[1]; ch=p.h*g->cell[2]+g->cell[3];
     px=p.w*g->pad[0]+g->pad[1]; py=p.h*g->pad[2]+g->pad[3];
     if(cw+px>0) cols=std::max(1,(int)((p.w+px)/(cw+px)+0.001f));
-    if(g->maxCells>0) cols=std::min(cols,g->maxCells); }
-  for(int i=0;i<(int)v.size();i++){
+    if(g->maxCells>0) cols=std::min(cols,g->maxCells);
+    int rows=(count+cols-1)/cols; top=p.y+(p.h-(rows*(ch+py)-py))*g->vAlign/2; }
+  for(int i=0;i<count;i++){
     if(!g){ o.push_back({v[i],place(v[i],p)}); continue; }
-    float dx=(i%cols)*(cw+px), dy=(i/cols)*(ch+py);
-    float x=(g->corner&1)?p.x+p.w-cw-dx:p.x+dx, y=(g->corner&2)?p.y+p.h-ch-dy:p.y+dy;
-    o.push_back({v[i],{x,y,cw,ch}}); }
+    int inRow=std::min(cols,count-i/cols*cols); float left=p.x+(p.w-(inRow*(cw+px)-px))*g->hAlign/2;
+    o.push_back({v[i],{left+(i%cols)*(cw+px), top+(i/cols)*(ch+py), cw, ch}}); }
   std::stable_sort(o.begin(),o.end(),[](const auto& a,const auto& b){return a.first->layer<b.first->layer;});
   return o; }
 
 static void corners(Node* n,const SDL_FRect& a,float c[4]){
   float m=std::max(0.f,std::min(a.w,a.h));
   for(int i=0;i<4;i++) c[i]=0;
-  for(auto* k:n->kids) if(k->cls=="UICorner"){
+  for(auto* k:n->kids) if(k->cls=="Corner"){
     for(int i=0;i<4;i++) c[i]=std::min(std::max(m*k->rad[i*2]+k->rad[i*2+1],0.f),m/2);
     break; } }
 
-static void shape(Node* n,const SDL_FRect& a,SDL_Texture* t,SDL_Color col){
+static void shape(const SDL_FRect& a,const float c[4],SDL_Texture* t,SDL_Color col){
   if(a.w<=0||a.h<=0) return;
-  float c[4]; corners(n,a,c); std::vector<SDL_Vertex> v; std::vector<int> idx;
+  std::vector<SDL_Vertex> v; std::vector<int> idx;
   auto add=[&](float x,float y){ v.push_back({{x,y},col,{(x-a.x)/a.w,(y-a.y)/a.h}}); };
   add(a.x+a.w/2,a.y+a.h/2);
   for(int i=0;i<4;i++){
@@ -192,20 +221,46 @@ static bool inside(Node* n,const SDL_FRect& a,float x,float y){
     if((right?x>cx:x<cx)&&(bottom?y>cy:y<cy)&&(x-cx)*(x-cx)+(y-cy)*(y-cy)>c[i]*c[i]) return false; }
   return true; }
 
+static Uint8 byteA(float a){ return (Uint8)(std::min(std::max(a,0.f),1.f)*255); }
+static float layerAlpha(float a,int layers){ return 1-std::pow(1-std::min(a,0.99f),1.f/layers); }
+
+// Text is rendered white once, then tinted, so the same texture also draws its shadow.
+static void text(Node* n,const SDL_FRect& a,float dx,float dy,SDL_Color col,Uint8 alpha){
+  if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex); n->tex=nullptr;
+    if(auto* f=font(n->size)){ auto* s=TTF_RenderUTF8_Blended(f,n->text.c_str(),{255,255,255,255});
+      if(s){ n->tex=SDL_CreateTextureFromSurface(R,s); SDL_FreeSurface(s);} } n->dirty=false; }
+  if(!n->tex) return;
+  int w,h; SDL_QueryTexture(n->tex,0,0,&w,&h);
+  SDL_FRect d{a.x+(a.w-w)*n->tx/2+dx, a.y+(a.h-h)*n->ty/2+dy, (float)w, (float)h};
+  SDL_SetTextureColorMod(n->tex,col.r,col.g,col.b); SDL_SetTextureAlphaMod(n->tex,alpha);
+  SDL_RenderCopyF(R,n->tex,0,&d); }
+
+static void shadow(Node* n,Node* s,const SDL_FRect& a){
+  if(s->smode==1){
+    if(n->cls!="TextLabel") return;
+    float rad=std::max(0.f,s->spread+s->blur/2); int count=rad>0?8:0;
+    Uint8 al=byteA(count?layerAlpha(s->alpha,4):s->alpha);
+    for(int k=0;k<=count;k++){ float g=k*6.2831853f/8, r=k<count?rad:0;
+      text(n,a,s->shx+std::cos(g)*r,s->shy+std::sin(g)*r,s->c,al); }
+    return; }
+  int layers=s->blur>0?8:1; SDL_Color col{s->c.r,s->c.g,s->c.b,byteA(layers==1?s->alpha:layerAlpha(s->alpha,layers))};
+  float c[4]; corners(n,a,c);
+  for(int k=0;k<layers;k++){
+    float grow=s->spread+(layers==1?0:s->blur*(k/(layers-1.f)-0.5f));
+    SDL_FRect box{a.x+s->shx-grow, a.y+s->shy-grow, a.w+grow*2, a.h+grow*2};
+    float r[4]; for(int i=0;i<4;i++) r[i]=c[i]>0?std::max(0.f,std::min(c[i]+grow,std::min(box.w,box.h)/2)):0;
+    shape(box,r,nullptr,col); } }
+
 static void draw(Node* n,const SDL_FRect& a){
-  SDL_Rect r{(int)a.x,(int)a.y,(int)a.w,(int)a.h};
-  Uint8 A=(Uint8)(std::min(std::max(n->alpha,0.f),1.f)*255);
-  if(n->cls=="Frame") shape(n,a,nullptr,{n->c.r,n->c.g,n->c.b,A});
-  else if(n->cls=="TextLabel"){
-    if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex); n->tex=nullptr;
-      if(auto* f=font(n->size)){ auto* s=TTF_RenderUTF8_Blended(f,n->text.c_str(),n->tc);
-        if(s){ n->tex=SDL_CreateTextureFromSurface(R,s); SDL_FreeSurface(s);} } n->dirty=false; }
-    if(n->tex){ SDL_Rect d=r; SDL_QueryTexture(n->tex,0,0,&d.w,&d.h); SDL_SetTextureAlphaMod(n->tex,A); SDL_RenderCopy(R,n->tex,0,&d);} }
+  for(auto* k:n->kids) if(k->cls=="Shadow"&&k->vis) shadow(n,k,a);
+  Uint8 A=byteA(n->alpha); float c[4]; corners(n,a,c);
+  if(n->cls=="Frame") shape(a,c,nullptr,{n->c.r,n->c.g,n->c.b,A});
+  else if(n->cls=="TextLabel") text(n,a,0,0,n->tc,A);
   else if(n->cls=="ImageLabel"){
     if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex);
       n->tex=IMG_LoadTexture_RW(R,SDL_RWFromFile((base+n->image).c_str(),"rb"),1); n->dirty=false; }
-    if(n->tex) { SDL_SetTextureBlendMode(n->tex,SDL_BLENDMODE_BLEND); shape(n,a,n->tex,{255,255,255,A}); } }
-  for(auto& [c,cr]:layout(n->kids,a)) draw(c,cr); }
+    if(n->tex){ SDL_SetTextureBlendMode(n->tex,SDL_BLENDMODE_BLEND); shape(a,c,n->tex,{255,255,255,A}); } }
+  for(auto& [k,kr]:layout(n->kids,a)) draw(k,kr); }
 static void order(Node* n,const SDL_FRect& a,Items& o){
   o.push_back({n,a}); for(auto& [c,cr]:layout(n->kids,a)) order(c,cr,o); }
 static void click(float mx,float my){
@@ -218,6 +273,9 @@ static void click(float mx,float my){
 int main(int argc,char** argv){
   if(argc>1){ base=argv[1]; if(base.back()!='/'&&base.back()!='\\') base+='/'; }
   SDL_Init(SDL_INIT_VIDEO); TTF_Init(); IMG_Init(IMG_INIT_PNG|IMG_INIT_JPG);
+  SDL_InitSubSystem(SDL_INIT_AUDIO); Mix_Init(MIX_INIT_MP3|MIX_INIT_OGG);
+  if(Mix_OpenAudio(44100,MIX_DEFAULT_FORMAT,2,2048)!=0) SDL_Log("Audio: %s",Mix_GetError());
+  Mix_AllocateChannels(32);
   game=json::parse(readFile("game.json"),nullptr,false);
   if(game.is_discarded()){ SDL_Log("Cannot read game.json in %s",base.c_str()); return 1; }
   int W=game.value("width",800),H=game.value("height",600);  screen={0,0,(float)W,(float)H};
@@ -232,6 +290,8 @@ int main(int argc,char** argv){
   lua_pushcfunction(L,l_load,"load"); lua_setglobal(L,"__load");
   lua_pushcfunction(L,l_quit,"quit"); lua_setglobal(L,"__quit");
   lua_pushcfunction(L,l_key,"key"); lua_setglobal(L,"__key");
+  lua_pushcfunction(L,l_play,"play"); lua_setglobal(L,"__play");
+  lua_pushcfunction(L,l_stop,"stop"); lua_setglobal(L,"__stop");
   lua_pushcfunction(L,l_child,"child"); lua_setglobal(L,"__child");
   lua_pushcfunction(L,l_children,"children"); lua_setglobal(L,"__children");
   lua_pushcfunction(L,l_parent,"parent"); lua_setglobal(L,"__parent");

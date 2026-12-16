@@ -11,6 +11,7 @@ FetchContent_MakeAvailable(luau json)
 find_package(SDL2 CONFIG REQUIRED)
 find_package(SDL2_ttf CONFIG REQUIRED)
 find_package(SDL2_image CONFIG REQUIRED)
+find_package(SDL2_mixer CONFIG REQUIRED)
 add_executable(runtime WIN32 main.cpp)   # on Android: add_library(main SHARED main.cpp)
 target_link_libraries(runtime Luau.VM Luau.Compiler nlohmann_json::nlohmann_json
-  SDL2::SDL2 SDL2::SDL2main SDL2_ttf::SDL2_ttf SDL2_image::SDL2_image)
+  SDL2::SDL2 SDL2::SDL2main SDL2_ttf::SDL2_ttf SDL2_image::SDL2_image SDL2_mixer::SDL2_mixer)
