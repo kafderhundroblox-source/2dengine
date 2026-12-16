@@ -6,6 +6,7 @@ public class MainForm : Form {
   readonly TreeView tree = new() { LabelEdit = true, HideSelection = false };
   readonly PropertyGrid grid = new();
   readonly Dictionary<string, Image> imgs = new();
+    ToolStripItem playBtn;
   Form explorer, props; Point dragOff; bool dragging;
 
   public MainForm() {
@@ -17,11 +18,12 @@ public class MainForm : Form {
     ImagePicker.ProjectDir = dir; proj = Project.Load(dir); Project.WriteStarterScripts(dir); cur = proj.Scenes.FirstOrDefault();
     typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(canvas, true);
     canvas.Paint += (s, e) => Render(e.Graphics);
+        canvas.Resize += (s, e) => canvas.Invalidate();
     canvas.MouseDown += CanvasDown; canvas.MouseMove += CanvasMove; canvas.MouseUp += (s, e) => dragging = false;
 
     var ts = new ToolStrip();
     ts.Items.Add("Save", null, (s, e) => proj.Save(dir));
-    ts.Items.Add("▶ Playtest", null, (s, e) => Playtest());
+        playBtn = ts.Items.Add("▶ Playtest", null, (s, e) => Playtest());
     ts.Items.Add("Export EXE", null, (s, e) => ExportExe());
     ts.Items.Add("Export APK", null, (s, e) => ExportApk());
     var view = new ToolStripDropDownButton("View");
@@ -47,6 +49,14 @@ public class MainForm : Form {
     };
   }
 
+  protected override void OnFormClosing(FormClosingEventArgs e) {
+    var a = MessageBox.Show(this, "Save your game before closing?\n\nYes: save and close\nNo: close without saving",
+      "Close editor", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+    if (a == DialogResult.Yes) proj.Save(dir);
+    e.Cancel = a == DialogResult.Cancel;
+    base.OnFormClosing(e);
+  }
+  
   Form Tool(string title, Control c, Rectangle b) {
     var f = new Form { Text = title, FormBorderStyle = FormBorderStyle.SizableToolWindow, ShowInTaskbar = false,
       StartPosition = FormStartPosition.Manual, Bounds = b, Owner = this };
@@ -98,7 +108,8 @@ public class MainForm : Form {
   }
 
   // ---------- Canvas ----------
-  const int OX = 20, OY = 20;
+    int OX => Math.Max(20, (canvas.ClientSize.Width - proj.Width) / 2);
+  int OY => Math.Max(20, (canvas.ClientSize.Height - proj.Height) / 2);
   Color C(string h) { try { return ColorTranslator.FromHtml(h); } catch { return Color.White; } }
     Rectangle Stage => new(OX, OY, proj.Width, proj.Height);
     static Rectangle Place(Inst i, Rectangle p) {
@@ -178,10 +189,15 @@ public class MainForm : Form {
   // ---------- Playtest / Export ----------
   string RuntimeDir => Path.Combine(AppContext.BaseDirectory, "runtime");
   string RuntimeExe => Path.Combine(RuntimeDir, "runtime.exe");
-  void Playtest() {
+    void Playtest() {
+    if (!playBtn.Enabled) return;   // also blocks F5
     proj.Save(dir);
-    if (!File.Exists(RuntimeExe)) { MessageBox.Show("Build Runtime/ first and copy it (with SDL dlls) to a 'runtime' folder next to the editor."); return; }
-    Process.Start(RuntimeExe, $"\"{dir}\"");
+    if (!File.Exists(RuntimeExe)) { MessageBox.Show("Runtime not found."); return; }
+    var game = Process.Start(RuntimeExe, $"\"{dir}\"");
+    playBtn.Enabled = false;
+    game.SynchronizingObject = this;
+    game.Exited += (s, e) => { playBtn.Enabled = true; game.Dispose(); };
+    game.EnableRaisingEvents = true;
   }
   static void Copy(string a, string b) {
     Directory.CreateDirectory(b);
