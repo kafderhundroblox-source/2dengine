@@ -81,7 +81,16 @@ static int l_set(lua_State* S){
   else if(k=="Visible")n->vis=lua_toboolean(S,3); return 0; }
 static Node* find(Node* n,const std::string& s){
   if(n->name==s) return n; for(auto* k:n->kids) if(auto* r=find(k,s)) return r; return nullptr; }
-static int l_find(lua_State* S){ Node* n=find(root,luaL_checkstring(S,1)); if(n) lua_pushinteger(S,n->id); else lua_pushnil(S); return 1; }
+static int l_find(lua_State* S){ Node* n=root?find(root,luaL_checkstring(S,1)):nullptr; if(n) lua_pushinteger(S,n->id); else lua_pushnil(S); return 1; }
+static int l_child(lua_State* S){ Node* n=N(S); std::string k=luaL_checkstring(S,2);
+  if(n) for(auto* c:n->kids) if(c->name==k){ lua_pushinteger(S,c->id); return 1; }
+  lua_pushnil(S); return 1; }
+static int l_children(lua_State* S){ Node* n=N(S); lua_newtable(S); int i=1;
+  if(n) for(auto* c:n->kids){ lua_pushinteger(S,c->id); lua_rawseti(S,-2,i++); }
+  return 1; }
+static int l_parent(lua_State* S){ Node* n=N(S);
+  for(auto& p:pool) if(p.get()!=root) for(auto* c:p->kids) if(c==n){ lua_pushinteger(S,p->id); return 1; }
+  lua_pushnil(S); return 1; }
 static int l_load(lua_State* S){ pending=luaL_checkstring(S,1); return 0; }
 static int l_quit(lua_State*){ quitReq=true; return 0; }
 static int l_key(lua_State* S){ auto* ks=SDL_GetKeyboardState(nullptr);
@@ -89,15 +98,32 @@ static int l_key(lua_State* S){ auto* ks=SDL_GetKeyboardState(nullptr);
 
 static const char* PRELUDE = R"(
 local cb, cache = {}, {}
-local MT = {}
-function MT.__index(t,k) return __get(rawget(t,"id"),k) end
+local MT, methods = {}, {}
+local function wrap(id) if not id then return nil end
+  if not cache[id] then cache[id]=setmetatable({id=id},MT) end return cache[id] end
+function methods.FindFirstChild(self,name) return wrap(__child(rawget(self,"id"),name)) end
+function methods.GetChildren(self) local t={}
+  for i,id in ipairs(__children(rawget(self,"id"))) do t[i]=wrap(id) end return t end
+function MT.__index(t,k)
+  if methods[k] then return methods[k] end
+  local id=rawget(t,"id")
+  if k=="Parent" then return wrap(__parent(id)) end
+  local v=__get(id,k)
+  if v~=nil then return v end
+  return wrap(__child(id,k)) end
 function MT.__newindex(t,k,v)
   if type(v)=="function" then cb[rawget(t,"id")..k]=v else __set(rawget(t,"id"),k,v) end end
 Engine = { LoadScene=__load, Quit=__quit, KeyDown=__key }
-function Engine.Find(n) local id=__find(n) if not id then return nil end
-  if not cache[id] then cache[id]=setmetatable({id=id},MT) end return cache[id] end
+function Engine.Find(n)
+  if type(n)~="string" then return n end
+  local obj=wrap(__find(n)) if obj then return obj end
+  local parts=string.split(n,".")
+  obj=wrap(__find(parts[1]))
+  for i=2,#parts do if not obj then return nil end obj=obj:FindFirstChild(parts[i]) end
+  return obj end
 function __reset() cb={} cache={} Update=nil end
 function __fire(id,ev) local f=cb[id..ev] if f then f() return true end return false end
+setmetatable(_G,{__index=function(_,name) return wrap(__find(name)) end})
 )";
 
 static bool run(const std::string& src,const char* name){
@@ -108,7 +134,7 @@ static bool run(const std::string& src,const char* name){
 
 static void loadScene(const std::string& name){
   for(auto& n:pool) if(n->tex) SDL_DestroyTexture(n->tex);
-  pool.clear(); lua_getglobal(L,"__reset"); lua_pcall(L,0,0,0);
+  pool.clear(); root=nullptr; lua_getglobal(L,"__reset"); lua_pcall(L,0,0,0);
   for(auto& s:game["scenes"]) if(s["name"]==name){
     root=new Node; pool.emplace_back(root); root->id=1; root->cls="Scene";
     if(s.contains("children")) for(auto& k:s["children"]) root->kids.push_back(build(k));
@@ -207,6 +233,9 @@ int main(int argc,char** argv){
   lua_pushcfunction(L,l_load,"load"); lua_setglobal(L,"__load");
   lua_pushcfunction(L,l_quit,"quit"); lua_setglobal(L,"__quit");
   lua_pushcfunction(L,l_key,"key"); lua_setglobal(L,"__key");
+  lua_pushcfunction(L,l_child,"child"); lua_setglobal(L,"__child");
+  lua_pushcfunction(L,l_children,"children"); lua_setglobal(L,"__children");
+  lua_pushcfunction(L,l_parent,"parent"); lua_setglobal(L,"__parent");
   run(PRELUDE,"prelude"); loadScene(game.value("startScene","")); 
   Uint64 last=SDL_GetPerformanceCounter();
   while(!quitReq){
