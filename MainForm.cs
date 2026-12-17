@@ -221,10 +221,16 @@ public class MainForm : Form {
       var p = Path.Combine(dir, i.Image);
       if (!imgs.ContainsKey(p) && File.Exists(p)) imgs[p] = Image.FromFile(p);
       if (imgs.TryGetValue(p, out var im)) {
-        var state = g.Save(); g.SetClip(path, System.Drawing.Drawing2D.CombineMode.Intersect);
         using var at = new System.Drawing.Imaging.ImageAttributes();
         at.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = i.Alpha });
-        g.DrawImage(im, r, 0, 0, im.Width, im.Height, GraphicsUnit.Pixel, at); g.Restore(state);
+        if (i.ScaleType == ScaleType.Repeat) {
+          using var tile = new TextureBrush(im, new Rectangle(0, 0, im.Width, im.Height), at);
+          tile.WrapMode = System.Drawing.Drawing2D.WrapMode.Tile; tile.TranslateTransform(r.X, r.Y);
+          g.FillPath(tile, path);
+        } else {
+          var state = g.Save(); g.SetClip(path, System.Drawing.Drawing2D.CombineMode.Intersect);
+          g.DrawImage(im, r, 0, 0, im.Width, im.Height, GraphicsUnit.Pixel, at); g.Restore(state);
+        }
       }
     }
     if (i == sel) g.DrawRectangle(Pens.Cyan, r);

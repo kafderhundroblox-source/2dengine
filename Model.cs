@@ -47,6 +47,8 @@ public class Inst {
     get => FormattableString.Invariant($"{AnchorX}, {AnchorY}");
     set { var n = Parse(value); AnchorX = n[0]; AnchorY = n[2]; }
   }
+  public ScaleType ScaleType { get; set; }  // ImageLabel: Stretch or Repeat
+  public bool CanCollide { get; set; }      // solid: blocks other solid objects
   public int Layer { get; set; } = 1;        // lower = further back
   public int LayoutOrder { get; set; }       // order inside a ListLayout
   [Browsable(false)] public float Alpha { get; set; } = 1;
@@ -82,6 +84,7 @@ public class Inst {
   [JsonIgnore, Browsable(false)] public bool IsGui => Class is "Frame" or "TextLabel" or "ImageLabel";
 }
 
+public enum ScaleType { Stretch, Repeat }
 public enum HAlign { Left, Center, Right }
 public enum VAlign { Top, Center, Bottom }
 public enum ShadowMode { Border, Text }

@@ -19,7 +19,7 @@ struct Node {
   float x=0,y=0,w=100,h=100; float sx=0,sy=0,sw=0,sh=0; int layer=1,order=0,corner=0,maxCells=0; float cell[4]={0,100,0,100},pad[4]={0,5,0,5}; SDL_Color c{255,255,255,255}, tc{0,0,0,255};  float ax=0,ay=0,rad[8]={0,8,0,8,0,8,0,8};
     float alpha=1;
   int tx=0,ty=0,hAlign=0,vAlign=0,smode=0,channel=-1; float shx=4,shy=4,spread=0,blur=6,volume=1;
-  bool looped=false,autoPlay=false; std::string audio;
+  bool looped=false,autoPlay=false,listens=false,solid=false; int scaleType=0; std::vector<int> touching; std::string audio;
   int size=24; bool vis=true, dirty=true; std::vector<Node*> kids; SDL_Texture* tex=nullptr;
 };
 static std::vector<std::unique_ptr<Node>> pool; static Node* root=nullptr;
@@ -68,6 +68,7 @@ static Node* build(const json& j){
   n->shx=j.value("shadowX",4.f); n->shy=j.value("shadowY",4.f); n->spread=j.value("spread",0.f); n->blur=j.value("blur",6.f);
   n->smode=j.value("shadowMode",0); n->audio=j.value("audio",""); n->volume=j.value("volume",1.f);
   n->looped=j.value("looped",false); n->autoPlay=j.value("autoPlay",false);
+  n->solid=j.value("canCollide",false); n->scaleType=j.value("scaleType",0);
   if(j.contains("children")) for(auto& k:j["children"]) n->kids.push_back(build(k));
   return n; }
 
@@ -82,19 +83,22 @@ static int l_get(lua_State* S){
   else if(k=="Text")lua_pushstring(S,n->text.c_str()); else if(k=="Name")lua_pushstring(S,n->name.c_str());
   else if(k=="Opacity")lua_pushnumber(S,n->alpha);
   else if(k=="Volume")lua_pushnumber(S,n->volume); else if(k=="Looped")lua_pushboolean(S,n->looped);
+  else if(k=="CanCollide")lua_pushboolean(S,n->solid);
   else if(k=="AnchorX")lua_pushnumber(S,n->ax); else if(k=="AnchorY")lua_pushnumber(S,n->ay);
   else if(k=="Visible")lua_pushboolean(S,n->vis);  else if(k=="Layer")lua_pushinteger(S,n->layer); else if(k=="LayoutOrder")lua_pushinteger(S,n->order); else return 0; return 1; }
+static void move(Node* n,bool horizontal,float value);
 static int l_set(lua_State* S){
   Node* n=N(S); std::string k=luaL_checkstring(S,2); if(!n) return 0;
     if(k=="ScaleX")n->sx=luaL_checknumber(S,3); else if(k=="ScaleY")n->sy=luaL_checknumber(S,3);
   else if(k=="ScaleW")n->sw=luaL_checknumber(S,3); else if(k=="ScaleH")n->sh=luaL_checknumber(S,3);
-  else if(k=="x")n->x=luaL_checknumber(S,3); else if(k=="y")n->y=luaL_checknumber(S,3);
+  else if(k=="x")move(n,true,luaL_checknumber(S,3)); else if(k=="y")move(n,false,luaL_checknumber(S,3));
   else if(k=="w")n->w=luaL_checknumber(S,3); else if(k=="h")n->h=luaL_checknumber(S,3);
   else if(k=="Text"){std::string v=luaL_checkstring(S,3); if(v!=n->text){n->text=v;n->dirty=true;}}
   else if(k=="Opacity")n->alpha=luaL_checknumber(S,3);
   else if(k=="Volume"){ n->volume=std::min(std::max((float)luaL_checknumber(S,3),0.f),1.f);
     if(n->channel>=0) Mix_Volume(n->channel,(int)(n->volume*MIX_MAX_VOLUME)); }
   else if(k=="Looped")n->looped=lua_toboolean(S,3);
+  else if(k=="CanCollide")n->solid=lua_toboolean(S,3);
   else if(k=="AnchorX")n->ax=luaL_checknumber(S,3); else if(k=="AnchorY")n->ay=luaL_checknumber(S,3);
   else if(k=="Layer")n->layer=luaL_checkinteger(S,3); else if(k=="LayoutOrder")n->order=luaL_checkinteger(S,3);
   else if(k=="TextSize"){n->size=luaL_checkinteger(S,3);n->dirty=true;}
@@ -116,6 +120,7 @@ static int l_parent(lua_State* S){ Node* n=N(S);
   lua_pushnil(S); return 1; }
 static int l_play(lua_State* S){ if(Node* n=N(S)) playSound(n); return 0; }
 static int l_stop(lua_State* S){ if(Node* n=N(S)) stopSound(n); return 0; }
+static int l_listen(lua_State* S){ if(Node* n=N(S)) n->listens=true; return 0; }
 static int l_load(lua_State* S){ pending=luaL_checkstring(S,1); return 0; }
 static int l_quit(lua_State*){ quitReq=true; return 0; }
 static int l_key(lua_State* S){ auto* ks=SDL_GetKeyboardState(nullptr);
@@ -139,7 +144,7 @@ function MT.__index(t,k)
   if v~=nil then return v end
   return wrap(__child(id,k)) end
 function MT.__newindex(t,k,v)
-  if type(v)=="function" then cb[rawget(t,"id")..k]=v else __set(rawget(t,"id"),k,v) end end
+  if type(v)=="function" then cb[rawget(t,"id")..k]=v if k=="OnCollision" then __listen(rawget(t,"id")) end else __set(rawget(t,"id"),k,v) end end
 Engine = { LoadScene=__load, Quit=__quit, KeyDown=__key }
 function Engine.Find(n)
   if type(n)~="string" then return n end
@@ -149,7 +154,7 @@ function Engine.Find(n)
   for i=2,#parts do if not obj then return nil end obj=obj:FindFirstChild(parts[i]) end
   return obj end
 function __reset() cb={} cache={} Update=nil end
-function __fire(id,ev) local f=cb[id..ev] if f then f() return true end return false end
+function __fire(id,ev,other) local f=cb[id..ev] if f then f(wrap(other)) return true end return false end
 setmetatable(_G,{__index=function(_,name) return wrap(__find(name)) end})
 )";
 
@@ -201,17 +206,35 @@ static void corners(Node* n,const SDL_FRect& a,float c[4]){
     for(int i=0;i<4;i++) c[i]=std::min(std::max(m*k->rad[i*2]+k->rad[i*2+1],0.f),m/2);
     break; } }
 
-static void shape(const SDL_FRect& a,const float c[4],SDL_Texture* t,SDL_Color col){
+// Cuts a convex polygon at one edge of a tile.
+static std::vector<SDL_FPoint> cut(const std::vector<SDL_FPoint>& in,bool isX,float edge,float side){
+  std::vector<SDL_FPoint> out;
+  for(size_t i=0;i<in.size();i++){
+    SDL_FPoint p=in[i], q=in[(i+1)%in.size()];
+    float dp=((isX?p.x:p.y)-edge)*side, dq=((isX?q.x:q.y)-edge)*side;
+    if(dp>=0) out.push_back(p);
+    if((dp>=0)!=(dq>=0)){ float t=dp/(dp-dq); out.push_back({p.x+(q.x-p.x)*t, p.y+(q.y-p.y)*t}); } }
+  return out; }
+
+// tw/th = tile size; 0 stretches the texture over the whole element.
+static void shape(const SDL_FRect& a,const float c[4],SDL_Texture* t,SDL_Color col,float tw=0,float th=0){
   if(a.w<=0||a.h<=0) return;
-  std::vector<SDL_Vertex> v; std::vector<int> idx;
-  auto add=[&](float x,float y){ v.push_back({{x,y},col,{(x-a.x)/a.w,(y-a.y)/a.h}}); };
-  add(a.x+a.w/2,a.y+a.h/2);
+  if(tw<=0||th<=0){ tw=a.w; th=a.h; }
+  std::vector<SDL_FPoint> outline;
   for(int i=0;i<4;i++){
     float cx=(i==1||i==2)?a.x+a.w-c[i]:a.x+c[i], cy=i>=2?a.y+a.h-c[i]:a.y+c[i];
     for(int s=0;s<=8;s++){ float g=(180+i*90+s*11.25f)*3.14159265f/180;
-      add(cx+std::cos(g)*c[i], cy+std::sin(g)*c[i]); } }
-  for(int i=1;i<(int)v.size();i++){ idx.push_back(0); idx.push_back(i); idx.push_back(i+1<(int)v.size()?i+1:1); }
-  SDL_RenderGeometry(R,t,v.data(),(int)v.size(),idx.data(),(int)idx.size()); }
+      outline.push_back({cx+std::cos(g)*c[i], cy+std::sin(g)*c[i]}); } }
+  int cols=(int)std::ceil(a.w/tw-0.001f), rows=(int)std::ceil(a.h/th-0.001f);
+  for(int y=0;y<rows;y++) for(int x=0;x<cols;x++){
+    float left=a.x+x*tw, top=a.y+y*th;
+    auto poly=outline;
+    if(cols*rows>1) poly=cut(cut(cut(cut(outline,true,left,1),true,left+tw,-1),false,top,1),false,top+th,-1);
+    if(poly.size()<3) continue;
+    std::vector<SDL_Vertex> v; std::vector<int> idx;
+    for(auto& p:poly) v.push_back({p,col,{std::min(std::max((p.x-left)/tw,0.f),1.f), std::min(std::max((p.y-top)/th,0.f),1.f)}});
+    for(int i=1;i+1<(int)v.size();i++){ idx.push_back(0); idx.push_back(i); idx.push_back(i+1); }
+    SDL_RenderGeometry(R,t,v.data(),(int)v.size(),idx.data(),(int)idx.size()); } }
 
 static bool inside(Node* n,const SDL_FRect& a,float x,float y){
   if(x<a.x||y<a.y||x>=a.x+a.w||y>=a.y+a.h) return false;
@@ -259,7 +282,8 @@ static void draw(Node* n,const SDL_FRect& a){
   else if(n->cls=="ImageLabel"){
     if(n->dirty){ if(n->tex)SDL_DestroyTexture(n->tex);
       n->tex=IMG_LoadTexture_RW(R,SDL_RWFromFile((base+n->image).c_str(),"rb"),1); n->dirty=false; }
-    if(n->tex){ SDL_SetTextureBlendMode(n->tex,SDL_BLENDMODE_BLEND); shape(a,c,n->tex,{255,255,255,A}); } }
+    if(n->tex){ SDL_SetTextureBlendMode(n->tex,SDL_BLENDMODE_BLEND); int tw=0,th=0; if(n->scaleType==1) SDL_QueryTexture(n->tex,0,0,&tw,&th);
+      shape(a,c,n->tex,{255,255,255,A},(float)tw,(float)th); } }
   for(auto& [k,kr]:layout(n->kids,a)) draw(k,kr); }
 static void order(Node* n,const SDL_FRect& a,Items& o){
   o.push_back({n,a}); for(auto& [c,cr]:layout(n->kids,a)) order(c,cr,o); }
@@ -269,6 +293,40 @@ static void click(float mx,float my){
         if(inside(n,r,mx,my)){
       lua_getglobal(L,"__fire"); lua_pushinteger(L,n->id); lua_pushstring(L,"OnClick");
       bool h=lua_pcall(L,2,1,0)==0&&lua_toboolean(L,-1); lua_pop(L,1); if(h) return; } } }
+
+static bool contains(Node* a,Node* b){
+  for(auto* k:a->kids) if(k==b||contains(k,b)) return true;
+  return false; }
+// Moves along one axis and stops at the first solid object in the way.
+static void move(Node* n,bool horizontal,float value){
+  float& pos=horizontal?n->x:n->y; float d=value-pos;
+  if(n->solid&&root&&d!=0){
+    Items o; for(auto& [k,kr]:layout(root->kids,screen)) order(k,kr,o);
+    const SDL_FRect* a=nullptr; for(auto& [m,r]:o) if(m==n) a=&r;
+    if(a) for(auto& [m,b]:o){
+      if(m==n||!m->solid||contains(n,m)||contains(m,n)) continue;
+      bool inLine=horizontal ? a->y<b.y+b.h-0.01f && b.y<a->y+a->h-0.01f : a->x<b.x+b.w-0.01f && b.x<a->x+a->w-0.01f;
+      if(!inLine) continue;
+      float lo=horizontal?a->x:a->y, hi=lo+(horizontal?a->w:a->h);
+      float blo=horizontal?b.x:b.y, bhi=blo+(horizontal?b.w:b.h);
+      if(d>0&&hi<=blo+0.01f) d=std::min(d,blo-hi);
+      if(d<0&&lo>=bhi-0.01f) d=std::max(d,bhi-lo); } }
+  pos+=d; }
+static void collisions(){
+  Items o; for(auto& [k,kr]:layout(root->kids,screen)) order(k,kr,o);
+  for(auto& p:pool){ Node* n=p.get(); if(!n->listens) continue;
+    const SDL_FRect* a=nullptr; for(auto& [m,r]:o) if(m==n) a=&r;
+    std::vector<int> now;
+    if(a) for(auto& [m,b]:o){
+      if(m==n||contains(n,m)||contains(m,n)) continue;
+      float t=(n->solid&&m->solid)?0.5f:0;   // solid objects touch without overlapping
+      if(a->x<b.x+b.w+t && b.x<a->x+a->w+t && a->y<b.y+b.h+t && b.y<a->y+a->h+t) now.push_back(m->id); }
+    std::vector<int> before=n->touching; n->touching=now;
+    for(int id:now){
+      if(std::find(before.begin(),before.end(),id)!=before.end()) continue;
+      lua_getglobal(L,"__fire"); lua_pushinteger(L,n->id); lua_pushstring(L,"OnCollision"); lua_pushinteger(L,id);
+      if(lua_pcall(L,3,1,0)!=0){ n->listens=false; SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Script error",lua_tostring(L,-1),nullptr); }
+      lua_pop(L,1); } } }
 
 int main(int argc,char** argv){
   if(argc>1){ base=argv[1]; if(base.back()!='/'&&base.back()!='\\') base+='/'; }
@@ -292,6 +350,7 @@ int main(int argc,char** argv){
   lua_pushcfunction(L,l_key,"key"); lua_setglobal(L,"__key");
   lua_pushcfunction(L,l_play,"play"); lua_setglobal(L,"__play");
   lua_pushcfunction(L,l_stop,"stop"); lua_setglobal(L,"__stop");
+  lua_pushcfunction(L,l_listen,"listen"); lua_setglobal(L,"__listen");
   lua_pushcfunction(L,l_child,"child"); lua_setglobal(L,"__child");
   lua_pushcfunction(L,l_children,"children"); lua_setglobal(L,"__children");
   lua_pushcfunction(L,l_parent,"parent"); lua_setglobal(L,"__parent");
@@ -300,9 +359,10 @@ int main(int argc,char** argv){
   while(!quitReq){
     SDL_Event e; while(SDL_PollEvent(&e)){
       if(e.type==SDL_QUIT) quitReq=true;
-      if(e.type==SDL_MOUSEBUTTONDOWN){ float lx,ly; SDL_RenderWindowToLogical(R,e.button.x,e.button.y,&lx,&ly); if(root) click(lx,ly); } }
+      if(e.type==SDL_MOUSEBUTTONDOWN){ if(root) click((float)e.button.x,(float)e.button.y); } }
     if(!pending.empty()){ auto s=pending; pending.clear(); loadScene(s); }
     Uint64 now=SDL_GetPerformanceCounter(); double dt=(now-last)/(double)SDL_GetPerformanceFrequency(); last=now;
     lua_getglobal(L,"Update"); if(lua_isfunction(L,-1)){ lua_pushnumber(L,dt); if(lua_pcall(L,1,0,0)!=0){SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Script error",lua_tostring(L,-1),nullptr);lua_pop(L,1);lua_pushnil(L);lua_setglobal(L,"Update");} } else lua_pop(L,1);
+    if(root) collisions();
     SDL_SetRenderDrawColor(R,0,0,0,255); SDL_RenderClear(R); if(root) for(auto& [k,kr]:layout(root->kids,screen)) draw(k,kr); SDL_RenderPresent(R); }
   return 0; }
