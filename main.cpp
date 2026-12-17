@@ -153,15 +153,39 @@ function Engine.Find(n)
   obj=wrap(__find(parts[1]))
   for i=2,#parts do if not obj then return nil end obj=obj:FindFirstChild(parts[i]) end
   return obj end
-function __reset() cb={} cache={} Update=nil end
-function __fire(id,ev,other) local f=cb[id..ev] if f then f(wrap(other)) return true end return false end
+-- Scripts, events and Update each run as a coroutine, so sleep() pauses only that one.
+local waiting, updating = {}, nil
+local function resume(job,...)
+  local ok,delay=coroutine.resume(job.co,...)
+  if not ok then error(delay,0) end
+  if coroutine.status(job.co)=="suspended" then
+    job.left=tonumber(delay) or 0 job.passed=0 table.insert(waiting,job) end end
+function __spawn(f,...)
+  local job={co=coroutine.create(f)} resume(job,...) return job.co end
+function spawn(f,...) return __spawn(f,...) end
+function sleep(seconds) return coroutine.yield(seconds) end
+task={wait=sleep,spawn=spawn}
+function __step(dt)
+  local due={}
+  for i=#waiting,1,-1 do
+    local job=waiting[i] job.left-=dt job.passed+=dt
+    if job.left<=0 then table.insert(due,1,table.remove(waiting,i)) end end
+  for _,job in ipairs(due) do resume(job,job.passed) end
+  -- a new Update only starts once the previous one has finished
+  if Update and (not updating or coroutine.status(updating)=="dead") then
+    local ok,err=pcall(function() updating=__spawn(Update,dt) end)
+    if not ok then Update=nil error(err,0) end end end
+function __reset() cb={} cache={} waiting={} updating=nil Update=nil end
+function __fire(id,ev,other) local f=cb[id..ev] if f then __spawn(f,wrap(other)) return true end return false end
 setmetatable(_G,{__index=function(_,name) return wrap(__find(name)) end})
 )";
 
 static bool run(const std::string& src,const char* name){
   size_t n; char* bc=luau_compile(src.data(),src.size(),nullptr,&n);
   int r=luau_load(L,name,bc,n,0); free(bc);
-  if(r!=0||lua_pcall(L,0,0,0)!=0){ SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Script error",lua_tostring(L,-1),nullptr); lua_pop(L,1); return false; }
+  if(r==0 && std::string(name)!="prelude"){ lua_getglobal(L,"__spawn"); lua_insert(L,-2); r=lua_pcall(L,1,0,0); }
+  else if(r==0) r=lua_pcall(L,0,0,0);
+  if(r!=0){ SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Script error",lua_tostring(L,-1),nullptr); lua_pop(L,1); return false; }
   return true; }
 
 static void loadScene(const std::string& name){
@@ -362,7 +386,7 @@ int main(int argc,char** argv){
       if(e.type==SDL_MOUSEBUTTONDOWN){ if(root) click((float)e.button.x,(float)e.button.y); } }
     if(!pending.empty()){ auto s=pending; pending.clear(); loadScene(s); }
     Uint64 now=SDL_GetPerformanceCounter(); double dt=(now-last)/(double)SDL_GetPerformanceFrequency(); last=now;
-    lua_getglobal(L,"Update"); if(lua_isfunction(L,-1)){ lua_pushnumber(L,dt); if(lua_pcall(L,1,0,0)!=0){SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Script error",lua_tostring(L,-1),nullptr);lua_pop(L,1);lua_pushnil(L);lua_setglobal(L,"Update");} } else lua_pop(L,1);
+    lua_getglobal(L,"__step"); lua_pushnumber(L,dt); if(lua_pcall(L,1,0,0)!=0){SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Script error",lua_tostring(L,-1),nullptr);lua_pop(L,1);}
     if(root) collisions();
     SDL_SetRenderDrawColor(R,0,0,0,255); SDL_RenderClear(R); if(root) for(auto& [k,kr]:layout(root->kids,screen)) draw(k,kr); SDL_RenderPresent(R); }
   return 0; }
